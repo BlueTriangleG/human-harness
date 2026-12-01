@@ -599,6 +599,15 @@
   "def scratch/looked_again": {
     "reply": "45bb482922a6fdf4/804"
   },
+  "def speech-reasons/end_call": {
+    "reply": "8784b4bb3aaab37f/898"
+  },
+  "def speech/end_call": {
+    "reply": "ad1bbd884e9a1ed4/407"
+  },
+  "def speech/hand_off": {
+    "reply": "2a1b4910acc9aa0c/1403"
+  },
   "deliver: a picture times out, the re-ask waits 150 seconds": {
     "reply": "d261f20c9efc9452/48",
     "rest": "b6179db2d56fe964/448"
@@ -1963,6 +1972,27 @@
   },
   "scratch: looked_again without met is refused by zod": {
     "reply": "6151476b17854250/130"
+  },
+  "speech: end_call": {
+    "reply": "130b9d4b88ecbefe/7"
+  },
+  "speech: end_call with a reason": {
+    "reply": "c9872e0787f6c24f/12"
+  },
+  "speech: end_call with a reason that is not on the list is refused by zod": {
+    "reply": "5a2e9a8ea6400eb4/122"
+  },
+  "speech: end_call with no reason (bye)": {
+    "reply": "e7eec0a33de65966/12"
+  },
+  "speech: hand_off with every argument": {
+    "reply": "b03fe5855fad2a4d/65"
+  },
+  "speech: hand_off with what only": {
+    "reply": "a0516de36a6a13eb/48"
+  },
+  "speech: hand_off without what is refused by zod": {
+    "reply": "0e04fd06dc93a17e/126"
   },
   "stickers dest: a QQ group is never rerouted": {
     "reply": "8cd41979f8e5f2ab/104"

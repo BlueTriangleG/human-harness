@@ -25,7 +25,7 @@ function mk(now = () => T0) {
 }
 
 const ev = (over: Record<string, unknown> = {}) => ({
-  title: "做脸", summary: "照官方分层重做才过审，他说过简直没法看。", gist: "照官方分层重做才过", why: "第一次自己做出能用的形象",
+  title: "做脸", summary: "照官方分层重做才过审，他说过简直一坨。", gist: "照官方分层重做才过", why: "第一次自己做出能用的形象",
   importance: 4, status: "done", entities: [{ name: "ada", kind: "person", role: "with" }], ...over,
 });
 const en = (eventId: string, over: Record<string, unknown> = {}) => ({
@@ -548,16 +548,16 @@ test("quote: central 增量抄进原话层，不抄下意识内部记录，重�
 test("quote: 按人找原话只算说话的人；olderOnly 只给中央记忆以外的、逐字对上的", async () => {
   const m = new EventMemory({ db: mk().db, embedder: null, now: () => T0, tz: "UTC" });
   m.index.addQuotes([
-    { src: "honcho", ref: "h1", at: T0 - 3 * DAY, who: "ada", channel: "", text: "我看你这次图修的简直没法看" },
-    { src: "honcho", ref: "h2", at: T0 - 3 * DAY, who: "我→ada", channel: "", text: "简直没法看这句我记下了" },
-    { src: "central", ref: "7", at: T0 - DAY, who: "ada", channel: "", text: "简直没法看，重来" },
+    { src: "honcho", ref: "h1", at: T0 - 3 * DAY, who: "ada", channel: "", text: "我看你这次脸调的简直一坨" },
+    { src: "honcho", ref: "h2", at: T0 - 3 * DAY, who: "我→ada", channel: "", text: "简直一坨这句我记下了" },
+    { src: "central", ref: "7", at: T0 - DAY, who: "ada", channel: "", text: "简直一坨，重来" },
   ]);
-  const all = await m.quotes("简直没法看", { who: "ada" });
-  assert.match(all, /图修的/);
+  const all = await m.quotes("简直一坨", { who: "ada" });
+  assert.match(all, /脸调的/);
   assert.match(all, /重来/);
   assert.doesNotMatch(all, /我记下了/, "我发给 ada 的不算 ada 说的");
-  const older = await m.quotes("简直没法看", { who: "ada", olderOnly: true });
-  assert.match(older, /图修的/);
+  const older = await m.quotes("简直一坨", { who: "ada", olderOnly: true });
+  assert.match(older, /脸调的/);
   assert.doesNotMatch(older, /重来/, "中央记忆里有的那边已经给了");
   assert.doesNotMatch(m.quotesDay(new Date(T0 - 3 * DAY).toISOString().slice(0, 10), { who: "ada" }), /我记下了/);
 });
@@ -1396,6 +1396,25 @@ test("chores: 补算向量在后台跑，OpenAI 卡住也不拖住定时检查�
   release!();
   await c.idle();
   assert.equal(m.index.missingVectors(), 1, "等的时候改过的那条不写旧向量，下一轮重算");
+});
+
+// 11-27: two nights at 00:37 the chores held hhd 22-24 s with nothing saying which step: a slow tick logs each step's ms
+test("chores: a tick past slowMs logs one line with each step's ms (names and numbers only); a quick one logs nothing", () => {
+  const db = openDb(":memory:");
+  const m = new EventMemory({ db, embedder: fakeEmbedder(), now: () => T0, tz: "UTC" });
+  m.store.createEvent(ev({ title: "家里的猫咪" }), "b");
+  const json = m.exportJson.bind(m);
+  m.exportJson = (path: string) => { const t = Date.now(); while (Date.now() - t < 30) { /* the slow step */ } return json(path); };
+  const logs: Array<{ msg: string; data: Record<string, unknown> }> = [];
+  const c = new MemChores({ mem: m, exportsDir: tmpDir("chores-s-"), tz: "UTC", now: () => T0, asleep: () => true, log: (msg, data) => logs.push({ msg, data }), slowMs: 20 });
+  c.tick();
+  const slow = () => logs.filter((l) => l.msg === "event memory chores slow");
+  assert.equal(slow().length, 1);
+  assert.deepEqual(Object.keys(slow()[0]!.data).sort(), ["flush", "ingest", "json", "midterm", "people", "vectors"]);
+  assert.ok((slow()[0]!.data.json as number) >= 30, JSON.stringify(slow()[0]!.data));
+  assert.ok(Object.values(slow()[0]!.data).every((v) => typeof v === "number"), "names and numbers only");
+  c.tick();   // the 10 minutes are not up: no export, a quick tick
+  assert.equal(slow().length, 1, "a quick tick logs nothing");
 });
 
 test("chores: 导出时写 vectors.json（还差多少条向量、最后一次出错、暂停到什么时候），给控制台看", () => {

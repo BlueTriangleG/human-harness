@@ -208,3 +208,56 @@ L.hh.config["shed"] = False
 fake(dict(), [False], [gw, runaway]); L.guard(); assert killed == [], killed
 del L.hh.config["shed"]
 print("footprint, HH's own processes, bigger than the machine OK")
+# 23) #0118 make_room("call"): an owner's call comes in while the machine is tight. Her heavy work is stopped, biggest first,
+# one at a time, until there is room; the phone goes last; the gateway, Docker, Claude Code, HH's own processes, the voice
+# worker are never touched; nothing to stop (or still not enough) is a no, with what was stopped said
+def room_world(base, gain, phone, mine):
+    """headroom starts at base MB, each stopped pid frees gain[pid]; the phone frees gain["phone"]"""
+    def sample(prev=None, **kw):
+        head = base + sum(g for k, g in gain.items() if k in killed)
+        s = dict(t=time.time(), at="x", pressure=1, avail_pct=60, comp_gb=1, swap_gb=0, swapins=0, swapin_mb_min=0, seg_pct=10,
+                 total_mb=16384, load1=1, ncpu=10, mine_gb=5, mine_top=[], others_gb={}, phone_on=phone and "phone" not in killed,
+                 headroom_mb=head)
+        s["level"] = "danger" if head < 1200 else "ok"; s["why"] = ["x"] if head < 1200 else []
+        return s, [m for m in mine if m["pid"] not in killed]
+    L.sample = sample
+ffm = dict(user="aqing", pid=5001, mb=3000, fp=6000, cmd="/opt/homebrew/bin/ffmpeg -i x.mp4 y.mp4")
+rend = dict(user="aqing", pid=5002, mb=2000, fp=2500, cmd="/opt/homebrew/bin/python3 render.py")
+head = dict(user="aqing", pid=5003, mb=1500, fp=1800, cmd="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --screenshot")
+cc = dict(user="aqing", pid=5010, mb=900, fp=4000, cmd="/home/aqing/.local/share/claude/versions/2.1/claude --print")
+vm = dict(user="aqing", pid=5011, mb=900, fp=5000, cmd="/System/Library/Frameworks/Virtualization.framework/com.apple.Virtualization.VirtualMachine")
+hhd = dict(user="aqing", pid=5012, mb=900, fp=3000, cmd="/x/bin/node /home/aqing/human-harness/src/hhd.ts")
+vw = dict(user="aqing", pid=5013, mb=1500, fp=2600, cmd="/x/.venv/bin/python /home/aqing/human-harness/src/voice/voice_worker.py")
+keep = [gw, cc, vm, hhd, vw]
+open(L.EVENTS, "w").close()
+# enough already: nothing is stopped
+killed.clear(); json.dump({}, open(L.STATUS, "w")); room_world(5000, {}, True, keep + [ffm])
+ok, msg = L.make_room("call"); assert ok and killed == [], (ok, msg, killed)
+# one heavy process is enough: only it is stopped, the phone is left
+killed.clear(); room_world(300, {5001: 1500, 5002: 1500, "phone": 4000}, True, keep + [rend, ffm, head])
+ok, msg = L.make_room("call"); assert ok and killed == [5001], (ok, msg, killed)
+ev = json.loads(open(L.EVENTS).read().splitlines()[-1]); assert "ffmpeg" in ev["text"] and "没做完" in ev["text"], ev
+# two are needed: biggest first
+killed.clear(); room_world(100, {5001: 600, 5002: 600, 5003: 600, "phone": 4000}, True, keep + [head, rend, ffm])
+ok, msg = L.make_room("call"); assert ok and killed == [5001, 5002], (ok, msg, killed)
+# the heavy ones are not enough: the phone goes last, and the 30 minute cooldown is set as when the guard closes it
+killed.clear(); json.dump({}, open(L.STATUS, "w")); room_world(100, {5001: 300, 5002: 300, 5003: 300, "phone": 4000}, True, keep + [head, rend, ffm])
+ok, msg = L.make_room("call"); assert ok and killed == [5001, 5002, 5003, "phone"], (ok, msg, killed)
+assert json.load(open(L.STATUS))["cooldown"]["phone"] > time.time() + 1500
+# what she may not lose is never stopped, however big, and a no says what is left
+killed.clear(); room_world(100, {5001: 300, "phone": 100}, True, keep + [ffm])
+ok, msg = L.make_room("call"); assert not ok and killed == [5001, "phone"], (ok, msg, killed)
+killed.clear(); room_world(100, {}, False, keep)
+ok, msg = L.make_room("call"); assert not ok and killed == [], (ok, msg, killed)
+# the command: exit code 0 / 1 like gate
+print("make_room OK")
+# 24) the minute record (11-26): the machine's five processes taking the most CPU, by name only (a known kind by its label,
+# else the program's file name, never its arguments), and her top five by footprint
+L.sh = lambda *a, **k: ("  302  0.5 /sbin/launchd\n 4242 88.0 /opt/homebrew/bin/ffmpeg\n    1 12.4 /x/bin/node\n"
+                        "  300 45.0 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Helper (Renderer)\n  301  2.0 /usr/libexec/somed\n")
+got = L.top_cpu([ff, gw])
+assert got == [["ffmpeg", 88], [L.say("labelBrowser"), 45], [L.say("labelGateway"), 12], ["somed", 2]], got
+fake(dict(), [False], [gw]); L.guard()
+h = json.loads(open(L.HIST).read().splitlines()[-1])
+assert "top_cpu" in h and "mine_top" in h and "swapin_mb_min" in h, h
+print("minute record with the top CPU and her top footprint OK:", got)

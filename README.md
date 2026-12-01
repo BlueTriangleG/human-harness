@@ -145,14 +145,3 @@ Next: Linux checked end to end, then WSL2, then Windows.
 
 Human Harness is not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
 <!-- The public snapshot appends the License section after this line; the holder and the contact are there and in NOTICE. -->
-
-## License
-
-Required Notice: Copyright 2026 Gavin Hao (https://github.com/BlueTriangleG/human-harness)
-
-Source-available, not open source: [PolyForm Noncommercial License 1.0.0](LICENSE). Anyone may use, change and share HH
-for any noncommercial purpose.
-
-Commercial use: contact gavin.hao152@outlook.com
-
-源码可见、非商用可用（不是开源许可证）：[PolyForm Noncommercial 1.0.0](LICENSE)。商用请联系 gavin.hao152@outlook.com。

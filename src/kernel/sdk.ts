@@ -508,9 +508,15 @@ export class SdkDriver implements KernelDriver {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error("ask timed out")), o.timeoutMs); });
     const run = (async (): Promise<AskResult> => {
+      let apiError: string | null = null;
       for await (const m of q) {
+        if (m.type === "assistant") { apiError = apiErrorOf(m as Parameters<typeof apiErrorOf>[0]) ?? apiError; continue; }
         if (m.type !== "result") continue;
-        if (m.subtype !== "success") throw new Error(`ask failed: ${m.subtype}`);
+        // a turn the API refused (a login turned down, an overloaded model) still ends as "success" with is_error and the
+        // error's text as its result: that is no answer. Thrown with the API's code when there is one, as a turn reports it
+        // (api_error:<code>), else with the first line of what came back
+        if (apiError) throw new Error(`ask failed: api_error:${apiError}`);
+        if (m.subtype !== "success" || m.is_error) throw new Error(`ask failed: ${m.subtype !== "success" ? m.subtype : `is_error: ${String(m.result).split("\n")[0]!.slice(0, 200)}`}`);
         const u = m.usage as { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number; output_tokens?: number } | undefined;
         return { text: m.result, usage: { input: u?.input_tokens ?? 0, cacheRead: u?.cache_read_input_tokens ?? 0, cacheWrite: u?.cache_creation_input_tokens ?? 0, output: u?.output_tokens ?? 0 } };
       }

@@ -641,14 +641,20 @@ def hh_entries(people, start, end, stats):
     out = []
     for r in recs:
         when, who = ms_local(r['ts']), r['who']
+        phone = say("digestOnPhone", call=call_label(r.get('call'))) if r.get('channel') == 'voice' else ''   # 电话里说的：标出是哪一通
         if r['dir'] == 'in':
             console = r.get('channel') == 'app'
-            speaker = people.name(who) + (say("digestConsoleMark") if console else '') if who else say("digestUnregisteredOn", channel=r.get('channel') or '?')
+            speaker = people.name(who) + (say("digestConsoleMark") if console else '') + phone if who else say("digestUnregisteredOn", channel=r.get('channel') or '?')
             hsid = hh_honcho_session(people, who) if who and when >= HH_HONCHO_BACK else None
             out.append(Entry(when, who or '_unknown', speaker, who, 'human', r['text'], 'hh', r['seq'], console=console, hsid=hsid))
         else:
-            out.append(Entry(when, who or '_unknown', say("digestMe"), None, 'her', r['text'], 'hh', r['seq']))
+            out.append(Entry(when, who or '_unknown', say("digestMe") + phone, None, 'her', r['text'], 'hh', r['seq']))
     return out
+
+
+def call_label(call):
+    """一通电话的编号 -> 几点打的（编号是开通话的时刻，毫秒）；11-25 以前的编号是每次重启从 1 数的，照原样"""
+    return ms_local(call).strftime('%H:%M') if isinstance(call, (int, float)) and call > 10 ** 12 else str(call)
 
 
 # ---------- HH：她做事的过程（2026-10-29 起，补回 OpenClaw 时代「主会话干活的记录」那一层） ----------
@@ -749,7 +755,8 @@ def _is_human(kind, meta):
     if kind != 'input' or not meta:
         return False
     try:
-        return (json.loads(meta) or {}).get('human') is True
+        m = json.loads(meta) or {}
+        return m.get('human') is True or m.get('voice') is True   # 电话里他说的也是真人的话（只换字）
     except Exception:
         return False
 
@@ -802,6 +809,8 @@ def _hh_who(src, ts=None, meta=None, tasks=()):
         return say("digestMeSubconscious")
     if src == 'deep' and (meta or {}).get('insight'):
         return say("digestMe")      # 潜意识想通的结论；它的过程是 inner，不进材料
+    if src == 'speech' and not (meta or {}).get('test'):
+        return say("digestMe") + say("digestOnPhone", call=call_label((meta or {}).get('call')))   # 电话里的她（挂断、递活、被打断那几条；说的话在第 1 节）
     return None   # 海马（压缩/整理的产出另有一节）、外界（在第 1 节）
 
 
@@ -898,7 +907,7 @@ def hh_work_lines(rows, tasks=()):
                 bursts[src]['errs'].append(_flat(text)[:200])
             continue
         if kind in ('say', 'note'):
-            if m.get('sent'):
+            if m.get('sent') or (src == 'speech' and kind == 'say'):   # 发出去的、电话里说的：都在第 1 节
                 continue
             body = text.strip()
             if not body or re.fullmatch(r'NO_REPLY\W*', body) or (kind == 'say' and norm(body) in sent):
@@ -1355,6 +1364,10 @@ def her_life(day, warnings):
     if rel:
         parts.append(say("digestPlans", rel=rel, label_plan=LABEL_PLAN, demote=demote(t.strip())))
     parts.append(say("digestDiary", label_her=LABEL_HER, a='\n'.join(diary_lines(day)) or say("digestNone")))
+    rel = f'reflect/{day.isoformat()}.md'       # the evening reflection's page for this day (HH's schedule.reflect)
+    t = read(rel)
+    if t.strip():
+        parts.append(say("digestReflect", rel=rel, label_her=LABEL_HER, demote=demote(t.strip())))
     for c in think_cycles(day):
         parts.append(say("digestFiveRounds", name=c.name, label_plan=LABEL_PLAN, demote=demote((c / "summary.md").read_text(encoding="utf-8").strip())))
     try:

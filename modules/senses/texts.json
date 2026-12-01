@@ -62,5 +62,8 @@
   "remindUsage": "Reminders (HH has its own remind tool for setting them).\n\n  remind fire --text words [--set time]   called by a scheduled job when the time has come: puts the reminder in the queue and has the senses look at once\n  remind due                              the senses' remind source: lists the reminders that came due in the last day\n",
   "senseNote.quota": "Claude's 5-hour quota resets soon with a lot left / the reminder before sleep to hand out night work",
   "senseNote.budget": "the weekly quota is behind its pace (going to waste) or ahead of it (burning too fast)",
-  "senseNote.remind": "a reminder a scheduled job put in is due"
+  "senseNote.remind": "a reminder a scheduled job put in is due",
+  "noRound": "no round has run yet (hhd runs one every 20 seconds)",
+  "fresh": "last round {min} min ago",
+  "stale": "last round {min} min ago; the pulse should run every 20 seconds"
 }

@@ -15,6 +15,8 @@ WindowServer 卡死，整台电脑冻了 7 个半小时，最后 主人 只能�
   load gate <种类>         自动开机（感知层，没人看着）用的严格闸：通过退出码 0；不通过退出码 1 并说原因
                           种类：phone（手机模拟器）、cc（新开/续一轮 Claude Code）、heavy（ffmpeg/whisper/批处理）
   load guard              launchd 每 60 秒跑一次：记录、写状态，危险时自动减负（先关手机，再关你最大的重活进程）
+  load make-room call     主人的电话打进来、电脑吃紧时 HH 叫的：停你自己的重活（大的先，每停一个看一次），够了就停手，手机最后；
+                          网关、Docker、Claude Code、HH 自己的进程、电话的工作进程不碰。够了退出码 0，腾不出来退出码 1
   load events             感知层用：打印还没报过的减负事件（JSON 行）
 """
 import importlib, json, os, re, signal, subprocess, sys, time
@@ -101,6 +103,31 @@ HH_OWN = r"hhd\.ts|console/main\.ts|bridge/\w+/main\.ts"
 NEVER_KILL = re.compile("|".join([r"openclaw.*gateway|openclaw-node-worker|load\.py|senses|com\.docker|Virtualization|launchd|loginwindow|WindowServer", HH_OWN, *OWN]))
 
 
+# The minute record's CPU (11-26): stalls follow swapping, and who takes the CPU was nowhere on record. One more ps a sample
+CPU_PS = ("ps", "-A", "-o", "pid=,pcpu=,comm=")
+
+
+def top_cpu(rows, n=5):
+    """The n processes taking the most CPU now, [name, %]: a known kind by its label, else the program's file name; never
+    its arguments. rows: procs()'s, for a process's full command line, which the labels match"""
+    cmds = {r["pid"]: r["cmd"] for r in rows}
+    out = []
+    for line in sh(*CPU_PS, timeout=15).splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            pid, cpu = int(parts[0]), float(parts[1])
+        except ValueError:
+            continue
+        if cpu < 1:
+            continue
+        text = cmds.get(pid, parts[2])
+        name = next((nm for pat, nm, _ in LABELS if re.search(pat, text)), None) or os.path.basename(parts[2].strip()) or "?"
+        out.append((cpu, name))
+    return [[name, round(cpu)] for cpu, name in sorted(out, key=lambda x: -x[0])[:n]]
+
+
 def label(cmd):
     for pat, name, killable in LABELS:
         if re.search(pat, cmd):
@@ -170,6 +197,7 @@ def sample(prev=None, count_freeze=False):
         load1=round(os.getloadavg()[0], 1), ncpu=M.ncpu(),
         mine_gb=round(sum(r.get("fp", r["mb"]) for r in mine) / 1024, 1),  # 含被压缩/换出的部分
         mine_top=[[n, round(mb / 1024, 1)] for n, mb in top[:5] if mb >= 100],
+        top_cpu=top_cpu(rows),
         # 别人的按 RSS 加总（读不到别人的 footprint），共享内存会重复算、压缩掉的不算，只当个大概
         others_gb={(hh.owner if u == hh.config.get("ownerUser") else say("userSystem") if u == "root" else u): round(mb / 1024, 1)
                    for u, mb in users.items() if u != me and mb > 1024},
@@ -213,21 +241,25 @@ HEAVY_SCRIPT_MB = 1024   # 帮手渲染这类脚本（python/node）吃到这么
 NOT_HEAVY = re.compile("|".join([r"hhd\.ts|console/main\.ts|load\.py|senses|openclaw", *OWN]))
 
 
+def heavy_name(r):
+    """What a process of hers is when it is heavy work (whisper/ffmpeg, a python/node script of 1GB+, a headless browser): its
+    name for the list; None when it is not. The voice worker (python, 1GB+) is the call itself, never heavy work"""
+    name, _ = label(r["cmd"])
+    mb = r.get("fp", r["mb"])
+    if name in ("whisper", "ffmpeg"):
+        return name
+    if name in (say("labelPython"), say("labelNode")) and mb >= HEAVY_SCRIPT_MB and not NOT_HEAVY.search(r["cmd"]) and "voice_worker.py" not in r["cmd"]:
+        return say("labelRender", name=name)
+    if name == say("labelBrowser") and "--headless" in r["cmd"]:
+        return say("labelHeadless")
+    return None
+
+
 def media(mine):
     """她正在跑的重活：[(名字, MB)]，MB 按 footprint（含被压缩的）。whisper/ffmpeg 全算；帮手渲染也算：python/node 脚本
     吃到 1GB 以上、无头浏览器（#0017 11-03：自动开手机只等 whisper/ffmpeg，跟帮手的渲染撞到危险线，交换区涨到 36G）。
     大脑、网关、手机、平常开着的浏览器不算。"""
-    out = []
-    for r in mine:
-        name, _ = label(r["cmd"])
-        mb = r.get("fp", r["mb"])
-        if name in ("whisper", "ffmpeg"):
-            out.append((name, mb))
-        elif name in (say("labelPython"), say("labelNode")) and mb >= HEAVY_SCRIPT_MB and not NOT_HEAVY.search(r["cmd"]):
-            out.append((say("labelRender", name=name), mb))
-        elif name == say("labelBrowser") and "--headless" in r["cmd"]:
-            out.append((say("labelHeadless"), mb))
-    return out
+    return [(n, r.get("fp", r["mb"])) for r in mine for n in [heavy_name(r)] if n]
 
 
 MEDIA_QUIET_SEC = 300  # 大活停了这么久才算跑完（批处理两段之间只空十来秒）
@@ -399,6 +431,49 @@ def shed(s, mine, st):
                total=s["total_mb"] // 1024, cmd=cmd)
 
 
+CALL_NEED_MB = KINDS["cc"][0]   # the same line HH's call gate reads (readLoadTight): not danger, and this much left
+MAKE_ROOM_SECONDS = 35          # the most it works for; the call's wait is bounded by it
+MAKE_ROOM_PAUSE = 4             # after each stop, for the memory to come back before looking again
+
+
+def room_ok(s):
+    return s["level"] != "danger" and s["headroom_mb"] >= CALL_NEED_MB
+
+
+def make_room(kind="call"):
+    """#0118: the owner's call comes in and the machine is tight. Her own heavy work is stopped, the biggest first, one at a time,
+    looking again after each; the phone goes last. The gateway, Docker, Claude Code, HH's own processes and the voice worker
+    are never touched (NEVER_KILL, heavy_name). Returns (room made, what was done). Each stop is an event, as when the guard sheds."""
+    t0, tried, stopped, phone_done = time.time(), set(), [], False
+    s, mine = sample(None)
+    while not room_ok(s) and time.time() - t0 < MAKE_ROOM_SECONDS:
+        cands = sorted(((r.get("fp", r["mb"]), r["pid"], heavy_name(r), r["cmd"][:160]) for r in mine
+                        if heavy_name(r) and r["pid"] not in tried and not NEVER_KILL.search(r["cmd"])), reverse=True)
+        if cands:
+            mb, pid, n, cmd = cands[0]
+            tried.add(pid)
+            try: os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError: pass
+            did = say("makeRoomStopped", name=n, pid=pid, gb=mb // 1024, tenth=mb % 1024 * 10 // 1024, cmd=cmd)
+        elif s["phone_on"] and not phone_done:
+            phone_done = True
+            kill_phone(mine)
+            st = load_json(STATUS, {})
+            st.setdefault("cooldown", {})["phone"] = time.time() + KINDS["phone"][2] * 60
+            save_json(STATUS, st)
+            did = say("makeRoomPhone")
+        else:
+            break
+        stopped.append(did)
+        log(f"[make-room] {did}")
+        event(say("makeRoomEvent", did=did), say("makeRoomBody", did=did, brief=brief(s)))
+        time.sleep(MAKE_ROOM_PAUSE)
+        s, mine = sample(None)
+    if room_ok(s):
+        return True, say("makeRoomOk", n=len(stopped), brief=brief(s))
+    return False, say("makeRoomNo", n=len(stopped), brief=brief(s))
+
+
 def notify_owner(text):
     """A Mac notification, and hh send to the owner by name (HH finds the owner's address)."""
     title = say("notifyTitle")
@@ -441,11 +516,12 @@ def guard():
         if s["level"] != st.get("level"):
             log(f"[{s['level']}] {brief(s)}")
     save_json(STATUS, s)
-    # 历史：每分钟一行，保留约一天
+    # 历史：每分钟一行，保留约一天。11-26: with her top five by footprint (mine_top) and the machine's top five by CPU
+    # (top_cpu); a line is then about twice as long, so the file is cut back to a day at 1 MB instead of 400 KB
     with open(HIST, "a") as f:
-        f.write(json.dumps({k: s.get(k) for k in ("at", "level", "pressure", "avail_pct", "comp_gb", "seg_pct", "swap_gb", "disk_gb", "last_gap_s", "swapin_mb_min", "mine_gb", "phone_on")}, ensure_ascii=False) + "\n")
+        f.write(json.dumps({k: s.get(k) for k in ("at", "level", "pressure", "avail_pct", "comp_gb", "seg_pct", "swap_gb", "disk_gb", "last_gap_s", "swapin_mb_min", "mine_gb", "phone_on", "mine_top", "top_cpu")}, ensure_ascii=False) + "\n")
     try:
-        if os.path.getsize(HIST) > 400_000:
+        if os.path.getsize(HIST) > 1_000_000:
             lines = open(HIST).readlines()[-1440:]
             open(HIST, "w").writelines(lines)
     except OSError:
@@ -477,6 +553,10 @@ def main():
         events()
     elif cmd == "room":
         ok, msg = room(a[1] if len(a) > 1 else "heavy")
+        print(msg)
+        sys.exit(0 if ok else 1)
+    elif cmd == "make-room":
+        ok, msg = make_room(a[1] if len(a) > 1 else "call")
         print(msg)
         sys.exit(0 if ok else 1)
     elif cmd == "gate":

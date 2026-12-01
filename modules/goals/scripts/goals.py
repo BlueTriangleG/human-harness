@@ -417,6 +417,15 @@ def render_md(d):
     return "\n".join(out) + "\n"
 
 
+MARK = {"done": "✓", "dropped": "×", "blocked": "!", "active": "·"}
+
+
+def cmd_today(day):
+    """The day's today-level goals with how they ended up, one a line: the evening reflection's ledger (hooks.reflect)"""
+    gs = [g for g in load()["goals"] if g["level"] == "today" and g.get("day") == day]
+    print("\n".join(say("todayLine", mark=MARK.get(g["status"], "·"), title=g["title"]) for g in gs) if gs else say("todayNone"))
+
+
 def main():
     a = sys.argv[1:]
     if not a or a[0] in ("-h", "--help", "help"):
@@ -431,6 +440,8 @@ def main():
         close(a[1], {"done": "done", "drop": "dropped", "block": "blocked"}[c], " ".join(a[2:]))
     elif c in ("done", "drop", "block"):
         die({"done": say("doneNeedsGrounds"), "drop": say("dropNeedsReason"), "block": say("blockNeedsReason")}[c])
+    elif c == "today" and len(a) > 1:
+        cmd_today(a[1])
     elif c == "resume" and len(a) > 1:
         cmd_resume(a[1])
     elif c == "carry" and len(a) > 1:

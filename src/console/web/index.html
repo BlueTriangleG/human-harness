@@ -24,6 +24,8 @@
 <body>
 <div id="unpaired" hidden><p id="unpairedtext"></p><p class="cmdline"><code id="unpairedcmd"></code><button class="pcopy" id="unpairedcopy">{{now.copy}}</button></p></div>
 <a class="skip" href="#content">{{shell.skip.content}}</a>
+<!-- signed out of Claude, its turns refused, or anything around it broken: a red bar, its button opening that (js/env.js) -->
+<div id="authbar" role="alert" hidden><span id="authmsg"></span><button id="authgo">{{signin.barButton}}</button></div>
 <header id="top">
   <h1>{{shell.heading}}</h1>
   <span class="state" id="state" role="status">{{shell.state.connecting}}</span>
@@ -298,10 +300,10 @@
 <section id="settingsview" hidden aria-labelledby="ptitle">
   <h3 class="sblock">{{shell.lang.label}}</h3>
   <div id="langs" role="group" aria-label="{{shell.lang.label}}"></div>
-  <h3 class="sblock" id="okeyhead" hidden>{{openai.title}}</h3>
-  <div id="okey" hidden></div>
-  <h3 class="sblock">{{shell.views.permissions}}</h3>
-  <div id="perms" aria-live="polite"></div>
+  <h3 class="sblock" id="envhead">{{env.title}}</h3>
+  <div id="env"></div>
+  <!-- the blocks an environment row opens under it (js/env.js) -->
+  <div id="drawers" hidden><div id="claude"></div><div id="okey"></div><div id="perms" aria-live="polite"></div></div>
 </section>
 </main>
 <div id="drawer" role="dialog" aria-modal="false" aria-labelledby="dtitle">
@@ -335,6 +337,11 @@
 <link rel="modulepreload" href="/web/js/now.js">
 <link rel="modulepreload" href="/web/js/settings.js">
 <link rel="modulepreload" href="/web/js/openai.js">
+<link rel="modulepreload" href="/web/js/claude.js">
+<link rel="modulepreload" href="/web/js/env.js">
+<link rel="modulepreload" href="/web/js/config.js">
+<link rel="modulepreload" href="/web/js/channels.js">
+<link rel="modulepreload" href="/web/js/upgrade.js">
 <link rel="modulepreload" href="/web/js/machine.js">
 <link rel="modulepreload" href="/web/js/notify.js">
 <link rel="modulepreload" href="/web/js/nav.js">

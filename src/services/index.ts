@@ -38,9 +38,11 @@ export interface ServiceManager {
   /** The jobs of this user whose label starts with prefix, as installed: their files and the environment they run with */
   list(prefix: string): Promise<Installed[]>;
   /** Stop a job and unload it, and delete its files: the files deleted */
-  uninstall(label: string): Promise<Result & { removed: string[] }>;
+  uninstall(label: string): Promise<Result & { removed: string[]; running?: number }>;
   /** What a person runs to load a written job by hand */
   startCommand(job: Job): string;
+  /** What a person runs to restart a service now (hhd not answering, say) */
+  restartCommand(label: string): string;
 }
 
 /** This machine's service manager, as this user has it */

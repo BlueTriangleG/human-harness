@@ -14,6 +14,7 @@ import { gatewayChannel } from "../src/channels/gateway.ts";
 import { GatewayClient, GatewayError, GatewayUnsure } from "../src/gateway/client.ts";
 import { parseWordList, WordList } from "../src/tools/wordlist.ts";
 import type { ToolContext } from "../src/tools/hhtools.ts";
+import { callTool } from "../src/kernel/fake.ts";
 import { makeBrain, flush } from "./helpers.ts";
 import { consoleSource } from "./console-web.ts";
 import { pageMarks } from "../src/console/packtext.ts";
@@ -439,6 +440,23 @@ test("F：message 要发的话里有她记下的词：先不发，告诉她哪�
   assert.equal(sends().length, 3, "过了十分钟再原样发：又先不发");
   assert.equal(lastResult(t), HELD);
   assert.ok(t.logs.some((l) => l.msg === "word list: held a message"));
+});
+
+test("F（#0089 审）：词表拦下的那句换了说法再发算补发，照发、不说前面那条还拦着；跟它并行发的后一句先不发，之后照发", async () => {
+  const { t, sends } = wordBrain();
+  t.brain.wakeRegion("main", "回消息");
+  const message = t.driver.latest("main").spec.tools.find((d) => d.name === "message")!;
+  const call = (text: string) => callTool(message, { channel: "whatsapp", target: STRANGER_WA, message: text });
+
+  const [r1, r2] = await Promise.all([call("这样有点甲"), call("下一句")]);
+  assert.equal(r1.text, HELD);
+  assert.match(r2.text, /这条也先没发/, "并行的后一句：先不发");
+  assert.deepEqual(sends(), []);
+  const r3 = await call("这样有点生硬");
+  assert.doesNotMatch(r3.text, /这条也先没发/, "换了说法：算补发");
+  assert.deepEqual(sends(), ["这样有点生硬"]);
+  await call("下一句");
+  assert.deepEqual(sends(), ["这样有点生硬", "下一句"], "顺序不乱");
 });
 
 test("F：没有词表文件、wordListFile 写空：不查，照发", async () => {

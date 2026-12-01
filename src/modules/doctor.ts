@@ -6,7 +6,7 @@ import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { launchdLabels, nodeBin, type Config } from "../config.ts";
 import { openAfterInstall, placeOwnCommand } from "../console/open.ts";
-import { B } from "../lang/index.ts";
+import { B, fromPack, type LangPack } from "../lang/index.ts";
 import { askGrants, buildApp, GRANTS, type GrantState } from "../services/app.ts";
 import { installJobs, jobPath, REPO, services, type Job, type ServiceManager } from "../services/index.ts";
 import { launcherOf, unsafePath } from "../services/launchd.ts";
@@ -17,49 +17,67 @@ import { configOf, contextOf, inLang, isOn, loadModules, type Found, type Module
 const CHECK_TIMEOUT_MS = 30_000;
 const RANK: Record<CheckStatus, number> = { ok: 0, setup: 1, broken: 2 };
 
-export interface Report { found: Found; state: string; status: CheckStatus; items: CheckItem[] }
+/** mode: how the module stands in the role's config (a mark the console reads; state is the same in words) */
+export type ModuleMode = "off" | "on" | "required";
+export interface Report { found: Found; state: string; mode: ModuleMode; status: CheckStatus; items: CheckItem[] }
+type Say = LangPack["brain"]["modules"];
 
 const onPath = (bin: string, dirs: readonly string[]): boolean => dirs.some((d) => { try { return statSync(join(d, bin)).isFile(); } catch { return false; } });
 
-/** Check one module: unreadable or misconfigured is broken; a missing program or module needs setup; then its own check */
-async function checkOne(cfg: Config, mods: Modules, f: Found): Promise<CheckItem[]> {
-  if (!f.spec) return [{ status: "broken", text: f.error ?? "" }];
+/** The part of a module's check that only reads files: unreadable or misconfigured is broken, a missing program, module or package needs setup. config: the module's, when it reads */
+function lightCheck(cfg: Config, mods: Modules, f: Found, say: Say): { items: CheckItem[]; config?: Record<string, unknown> } {
+  if (!f.spec) return { items: [{ status: "broken", text: f.error ?? "" }] };
   const spec = f.spec;
   let config: Record<string, unknown>;
-  try { config = configOf(cfg, spec); } catch (e) { return [{ status: "broken", text: B.modules.badConfig(e instanceof Error ? e.message : String(e)) }]; }
+  try { config = configOf(cfg, spec); } catch (e) { return { items: [{ status: "broken", text: say.badConfig(e instanceof Error ? e.message : String(e)) }] }; }
   const items: CheckItem[] = [];
   const path = [...mods.binDirs, ...(process.env.PATH ?? "").split(delimiter)];
-  for (const bin of spec.requires?.bins ?? []) if (!onPath(bin, path)) items.push({ status: "setup", text: B.modules.needsBin(bin) });
+  for (const bin of spec.requires?.bins ?? []) if (!onPath(bin, path)) items.push({ status: "setup", text: say.needsBin(bin) });
   for (const m of spec.requires?.modules ?? []) {
     const other = mods.found.find((x) => x.name === m);
-    if (!other?.spec || !isOn(cfg, other.spec)) items.push({ status: "setup", text: B.modules.needsModule(m) });
+    if (!other?.spec || !isOn(cfg, other.spec)) items.push({ status: "setup", text: say.needsModule(m) });
   }
-  if (spec.requires?.npm && isOn(cfg, spec) && npmStale(resolve(f.dir, spec.requires.npm))) items.push({ status: "setup", text: B.modules.needsNpm(relative(REPO, resolve(f.dir, spec.requires.npm))) });
-  if (spec.requires?.python && !existsSync(join(f.dir, spec.requires.python))) items.push({ status: "broken", text: B.modules.noRequirements(spec.requires.python) });
-  if (isOn(cfg, spec)) items.push(...skillLinks(cfg, f).filter((l) => l.clash).map((l): CheckItem => ({ status: "setup", text: B.modules.skillClash(l.page) })));
-  if (spec.check) {
-    const ctx = contextOf(cfg, spec, f.dir, config, () => mods.binDirs);
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(B.modules.timedOut(CHECK_TIMEOUT_MS / 1000))), CHECK_TIMEOUT_MS); });
-    try { items.push(...await Promise.race([spec.check(ctx), late])); }
-    catch (e) { items.push({ status: "broken", text: B.modules.checkFailed(e instanceof Error ? e.message : String(e)) }); }
-    finally { clearTimeout(timer); }
-  }
-  return items;
+  if (spec.requires?.npm && isOn(cfg, spec) && npmStale(resolve(f.dir, spec.requires.npm))) items.push({ status: "setup", text: say.needsNpm(relative(REPO, resolve(f.dir, spec.requires.npm))), install: true });
+  if (spec.requires?.python && !existsSync(join(f.dir, spec.requires.python))) items.push({ status: "broken", text: say.noRequirements(spec.requires.python) });
+  if (isOn(cfg, spec)) items.push(...skillLinks(cfg, f).filter((l) => l.clash).map((l): CheckItem => ({ status: "setup", text: say.skillClash(l.page) })));
+  return { items, config };
 }
 
-export async function doctor(cfg: Config, mods: Modules, only?: string): Promise<Report[]> {
+/** The module's own check (it may start a process), in lang (its sentences; the role's when unset), within CHECK_TIMEOUT_MS */
+async function ownCheck(cfg: Config, mods: Modules, f: Found, config: Record<string, unknown>, say: Say, lang?: string): Promise<CheckItem[]> {
+  const spec = f.spec!;
+  if (!spec.check) return [];
+  const ctx = contextOf(cfg, spec, f.dir, config, () => mods.binDirs, undefined, undefined, undefined, undefined, lang);
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(say.timedOut(CHECK_TIMEOUT_MS / 1000))), CHECK_TIMEOUT_MS); });
+  try { return await Promise.race([spec.check(ctx), late]); }
+  catch (e) { return [{ status: "broken", text: say.checkFailed(e instanceof Error ? e.message : String(e)) }]; }
+  finally { clearTimeout(timer); }
+}
+
+export const modeOf = (cfg: Config, f: Found): ModuleMode => f.spec?.required ? "required" : cfg.modules?.[f.name]?.enabled ? "on" : "off";
+
+/**
+ * One module checked: the light part, then its own check unless own is false. lang: the language of every sentence (a
+ * page's viewer's; the pack in use when unset), taken without switching the pack in use. ms: how long its own check took
+ */
+export async function checkModule(cfg: Config, mods: Modules, f: Found, o: { own?: boolean; lang?: string } = {}): Promise<Report & { ms: number }> {
+  const say = o.lang ? fromPack(o.lang, (p) => p.brain.modules) : B.modules;
+  const light = lightCheck(cfg, mods, f, say);
+  const t0 = Date.now();
+  const items = light.config && o.own !== false ? [...light.items, ...await ownCheck(cfg, mods, f, light.config, say, o.lang)] : light.items;
+  const status = items.reduce<CheckStatus>((w, i) => RANK[i.status] > RANK[w] ? i.status : w, "ok");
+  const mode = modeOf(cfg, f);
+  return { found: f, state: mode === "required" ? say.stateRequired : mode === "on" ? say.stateOn : say.stateOff, mode, status, items, ms: Date.now() - t0 };
+}
+
+export async function doctor(cfg: Config, mods: Modules, only?: string, o: { own?: boolean; lang?: string } = {}): Promise<Report[]> {
   const out: Report[] = [];
-  for (const f of mods.found.filter((x) => !only || x.name === only)) {
-    const items = await checkOne(cfg, mods, f);
-    const status = items.reduce<CheckStatus>((w, i) => RANK[i.status] > RANK[w] ? i.status : w, "ok");
-    out.push({ found: f, state: stateOf(cfg, f), status, items });
-  }
+  for (const f of mods.found.filter((x) => !only || x.name === only)) out.push(await checkModule(cfg, mods, f, o));
   return out;
 }
 
-const stateOf = (cfg: Config, f: Found): string =>
-  f.spec?.required ? B.modules.stateRequired : cfg.modules?.[f.name]?.enabled ? B.modules.stateOn : B.modules.stateOff;
+const stateText = (cfg: Config, f: Found): string => { const m = modeOf(cfg, f); return m === "required" ? B.modules.stateRequired : m === "on" ? B.modules.stateOn : B.modules.stateOff; };
 const statusText = (s: CheckStatus): string => s === "ok" ? B.modules.statusOk : s === "setup" ? B.modules.statusSetup : B.modules.statusBroken;
 const rootText = (f: Found): string => f.trusted ? B.modules.rootBuiltin : B.modules.rootRole;
 
@@ -119,7 +137,7 @@ export async function install(cfg: Config, mods: Modules, deps: InstallDeps = de
     if (!spec.requires?.npm) continue;
     const dir = resolve(ctx.dir, spec.requires.npm);
     if (!npmStale(dir)) continue;
-    const r = await deps.run("npm", ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"], { cwd: dir, timeoutMs: 600_000 });
+    const r = await deps.run("npm", ["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund", "--no-update-notifier"], { cwd: dir, timeoutMs: 600_000 });
     if (r.code === 0) lines.push(B.modules.npmDone(spec.name)); else fail(B.modules.npmFailed(spec.name, r.stderr.trim().slice(-300)));
   }
   for (const { spec } of mods.loaded) {
@@ -214,7 +232,7 @@ export async function modulesCommand(cfg: Config, argv: readonly string[]): Prom
   const mods = await loadModules(cfg);
   if (action === "list") {
     if (!mods.found.length) return { text: B.modules.none, code: 0 };
-    return { text: mods.found.map((f) => [f.name, stateOf(cfg, f), rootText(f), f.spec?.summary ?? f.error ?? ""].join("\t")).join("\n"), code: 0 };
+    return { text: mods.found.map((f) => [f.name, stateText(cfg, f), rootText(f), f.spec?.summary ?? f.error ?? ""].join("\t")).join("\n"), code: 0 };
   }
   if (action === "doctor" || action === "check") {
     if (action === "check" && !name) return { text: B.modules.usage, code: 2 };

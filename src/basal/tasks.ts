@@ -203,6 +203,11 @@ export class TaskBook {
     return r ? toRow(r) : undefined;
   }
 
+  /** Tasks started since a moment, whatever became of them (the evening reflection's ledger) */
+  startedSince(ts: number): TaskRow[] {
+    return all<Raw>(this.db, "SELECT * FROM tasks WHERE started >= ? ORDER BY id", ts).map(toRow);
+  }
+
   pausedSince(ts: number): TaskRow[] {
     return all<Raw>(this.db, "SELECT * FROM tasks WHERE state = 'paused' AND ended >= ? ORDER BY id", ts).map(toRow);
   }

@@ -272,6 +272,19 @@ export class EventMemory {
     return t && this.store.impressions(t.id).some((r) => visibleTo(r, key)) ? { entity: t, path: cardPath(t) } : null;
   }
 
+  /**
+   * 群里 @ 她的人（感官只给显示名）的卡，公开的那一面：只按名字和别名认（不认编号、person_key），库里只有一个人叫这个名字、不是主人、出卡才给；
+   * 不要求在名单上（群友多半没登记）。没切人物卡、认不出、拿不准、不出卡是 null
+   */
+  cardOfName(name: string): { entity: EntityRow; path: string; sections: string[] } | null {
+    const k = name.trim().toLowerCase();
+    if (!k || isSelfName(name) || !this.store.peopleTemplate || !this.peopleActive()) return null;
+    const hits = this.store.entities().filter((e) => e.name.toLowerCase() === k || e.aliases.some((a) => a.toLowerCase() === k));
+    const t = hits.length === 1 && hits[0]!.kind === "person" && !this.store.isOwner(hits[0]!) ? hits[0]! : null;
+    const sections = t ? this.sectionsOf(t, null) : [];
+    return t && sections.length ? { entity: t, path: cardPath(t), sections } : null;
+  }
+
   /** 卡的各段（viewer 看的那一面，不带文件头那两行），附进叫醒她的话里用；不出卡、看得到的是空的就是空数组 */
   sectionsOf(entity: EntityRow, viewer: string | null): string[] {
     return cardSections(this.store, entity, { viewer, now: this.now(), tz: this.tz });

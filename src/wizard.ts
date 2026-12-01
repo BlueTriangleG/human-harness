@@ -443,13 +443,15 @@ export async function wizardCommand(argv: readonly string[], deps: WizardDeps = 
   };
   const w = await startWizard({ lang, app, ...(person ? { tell } : {}) }, d);
   over = () => w.close(B.wizard.nothing);
-  const open = (): void => { if (!argv.includes("--no-open")) d.open(w.url); };
+  // --no-open: the page is not opened here, so the terminal gives the address to paste and Enter (open it again) is not listened for
+  const noOpen = argv.includes("--no-open");
+  const open = (): void => { if (!noOpen) d.open(w.url); };
   if (!person) { process.stdout.write(`${JSON.stringify({ url: w.url })}\n`); open(); return w.closed; }
-  say(B.wizard.termOpen(w.url));
-  say(B.wizard.termWait);
+  say(noOpen ? B.wizard.termPaste(w.url) : B.wizard.termOpen(w.url));
+  say(noOpen ? B.wizard.termWaitPaste : B.wizard.termWait);
   open();
-  const nudge = setTimeout(() => { if (!seen) say(B.wizard.termNotSeen(w.url)); }, 30_000);
-  if (process.stdin.isTTY) {
+  const nudge = setTimeout(() => { if (!seen) say(noOpen ? B.wizard.termPaste(w.url) : B.wizard.termNotSeen(w.url)); }, 30_000);
+  if (process.stdin.isTTY && !noOpen) {
     const onData = (b: Buffer): void => { if (b.includes(10) || b.includes(13)) { open(); say(B.wizard.termReopened); } };
     listen = () => { process.stdin.on("data", onData); process.stdin.resume(); };
     quiet = () => { process.stdin.off("data", onData); process.stdin.pause(); };

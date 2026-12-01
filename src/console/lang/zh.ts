@@ -19,8 +19,13 @@ import { settings } from "./zh/settings.ts";
 import { machine } from "./zh/machine.ts";
 import { wizard } from "./zh/wizard.ts";
 import { openai } from "./zh/openai.ts";
+import { signin } from "./zh/signin.ts";
+import { env } from "./zh/env.ts";
+import { cfg } from "./zh/cfg.ts";
+import { chan } from "./zh/chan.ts";
+import { upd } from "./zh/upd.ts";
 
-export const zh = { common, api, shell, regions, brain, timeline, side, gate, memory, prompt, events, health, notebook, chat, now, settings, machine, wizard, openai } as const;
+export const zh = { common, api, shell, regions, brain, timeline, side, gate, memory, prompt, events, health, notebook, chat, now, settings, machine, wizard, openai, signin, env, cfg, chan, upd } as const;
 
 /** 同样的键，值是字 */
 export type Strings<T> = { readonly [K in keyof T]: T[K] extends string ? string : Strings<T[K]> };

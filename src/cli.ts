@@ -4,6 +4,12 @@
 //                                   a role with no channel: waits for the turn on it and prints what it said
 //   hh <命令> --help（或 -h）        只打这段用法，什么都不做
 //   hh wake <脑区> "话"             直接叫醒某个脑区（调试用）
+//   hh speech "话" | hh speech | hh speech --poll | hh speech --hangup
+//                                  电话那一路（speech.enabled）：说一句、等它回；什么都不写就是在终端里打电话（一行一句，
+//                                  每句前后和空闲时每 2.5 秒问一次主线的回报，/bye 或 Ctrl-D 挂）；--poll 问一次回报；--hangup 挂电话
+//   hh speech-lab --lines <speech-30.md> [--model haiku|sonnet] [--out <文件>] [--wake <文件>] [--db <hh.db>] [--key-file <文件>]
+//   hh speech call --recipe fast|full [--goal "…"] [--facts <文件>] [--dry] [号码] / hh speech brief [--goal "…"|--refresh] / hh speech-lab … --recipe fast [--persona <文件>] [--brief <文件>]（#0152：电话用哪种上下文）
+//                                  离线把那 30 句说给电话那一路（用真 key、花 API 的钱），出一张 markdown 记录表；不经 hhd、不动线上
 //   hh events [n]                  中央记忆最后 n 条
 //   hh sleep | hh pageturn         手动让她睡觉 / 翻页（hh sleep 后面跟别的词：打用法、退出码 2，不睡）
 //   hh sleep plan                  今晚夜里整理的先后（分段引擎排的波次；用旧的整理就说为什么）
@@ -64,6 +70,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { fixCommand, repairCommand, defaultEnv } from "./repair/cli.ts";
 import { numbersCommand } from "./metrics/numbers.ts";
+import { reflectCommand } from "./reflect.ts";
 import { noteEntryFailure } from "./instance-trace.ts";
 import { newCommand } from "./new.ts";
 import { removeCommand } from "./remove.ts";
@@ -71,7 +78,15 @@ import { setupCommand } from "./setup.ts";
 import { operatorOnly } from "./operator.ts";
 import { modulesCommand } from "./modules/doctor.ts";
 import { openaiCommand } from "./openai.ts";
+import { envReadout } from "./env.ts";
 import { consoleAs, consoleCommand } from "./console/open.ts";
+import { createInterface } from "node:readline";
+import { chat, formatReply } from "./speech/cli.ts";
+import { labCommand } from "./speech/lab.ts";
+import type { SpeechReply } from "./speech/line.ts";
+
+/** 电话一句最多等多久：它自己等内核两分钟，再留一点 */
+const SPEECH_WAIT_MS = 150_000;
 
 const argv = process.argv.slice(2);
 // 看用法：只打用法，什么都不做（不发消息、不部署、不叫醒谁）
@@ -115,10 +130,43 @@ if (argv[0] === "fix" || argv[0] === "deploy") {
     process.exit(1);
   }
 }
+if (argv[0] === "speech-lab") {
+  // 离线：不经 hhd，读状态目录里的醒来存档和 hh.db（只读）
+  try {
+    console.log(await labCommand(cfg, argv.slice(1)));
+    process.exit(0);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exit(1);
+  }
+}
+if (argv[0] === "speech" && argv.length === 1) {
+  // 在终端里打电话：一行一句，问回报和说话都经 hhd
+  try {
+    const sock = join(cfg.stateDir, "hh.sock");
+    const rl = createInterface({ input: process.stdin });
+    await chat({ lines: rl, print: (s) => { if (s) console.log(s); }, ask: (r) => request(sock, r, SPEECH_WAIT_MS), pollMs: 2_500 });
+    rl.close();
+    process.exit(0);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exit(1);
+  }
+}
 if (argv[0] === "numbers") {
   // 周表的五个数：只读本地数据，不经 hhd（读会话记录要几秒，别占着她的进程）
   try {
     console.log(numbersCommand(cfg, argv.slice(1)));
+    process.exit(0);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exit(1);
+  }
+}
+if (argv[0] === "reflect") {
+  // the evening reflection's list in the workspace: print it, or replace it (not through hhd)
+  try {
+    console.log(reflectCommand(cfg, argv.slice(1)));
     process.exit(0);
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
@@ -139,6 +187,20 @@ if (argv[0] === "openai") {
   try {
     operatorOnly();
     console.log(await openaiCommand(cfg, argv.slice(1)));
+    process.exit(0);
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
+    process.exit(1);
+  }
+}
+if (argv[0] === "env") {
+  // what the role needs around it, read here (hhd asked only for its status): --deep also starts the checks that run a
+  // program or go to the network; --json the items as the console reads them
+  try {
+    const status = (await request(join(cfg.stateDir, "hh.sock"), { cmd: "status" }, 5_000).catch(() => null)) as NonNullable<Parameters<typeof envReadout>[1]>["status"];
+    const r = await envReadout(cfg, { deep: argv.includes("--deep"), status });
+    console.log(argv.includes("--json") ? JSON.stringify(r, null, 2)
+      : r.items.map((i) => `${i.group} ${B.envState[i.state]}  ${i.text}${!i.fix ? "" : "command" in i.fix ? `  → ${i.fix.command}` : `  → ${B.envApp}`}`).join("\n"));
     process.exit(0);
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
@@ -196,8 +258,8 @@ try {
   const local = req.cmd === "tell" && Object.keys(cfg.channels).length === 0;
   const before = local ? lastSeq(await request(sock, { cmd: "events", n: 1 }, 30_000)) : 0;
   // 事件记忆的导入、学习的回测和刷封面都可能很久
-  const res = await request(sock, req, req.cmd === "mem" || req.cmd === "learn" || req.cmd === "gate" ? 3_600_000 : 30_000);
-  console.log(local ? await localReply(sock, before) : typeof res === "string" ? res : JSON.stringify(res, null, 2));
+  const res = await request(sock, req, req.cmd === "mem" || req.cmd === "learn" || req.cmd === "gate" ? 3_600_000 : req.cmd === "speech" ? SPEECH_WAIT_MS : 30_000);
+  console.log(local ? await localReply(sock, before) : req.cmd === "speech" ? formatReply(res as SpeechReply | null) : typeof res === "string" ? res : JSON.stringify(res, null, 2));
 } catch (e) {
   console.error(e instanceof Error ? e.message : String(e));
   process.exit(e instanceof UsageError ? 2 : 1);

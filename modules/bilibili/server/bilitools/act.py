@@ -371,6 +371,31 @@ def _jar(login: bool) -> dict:
     return {k: v for k, v in d.items() if k in keep}      # 匿名也带 buvid，不然 412
 
 
+_RISK_CODES = {-352, -412, -799, -509, -403}
+
+
+class _Blocked(Exception):
+    """Risk control stopped the lookup (-352 etc.): could not check, which is not "not found"."""
+    def __init__(self, code):
+        super().__init__(f"risk control {code}")
+        self.code = code
+
+
+def _top_replies(data: dict) -> list[dict]:
+    """Pinned comments are not in `replies`: reply/main puts them in data.top.upper / top.admin / top.vote (data.upper.top and top_replies too)."""
+    out: list = []
+    top = data.get("top")
+    if isinstance(top, dict):
+        out += [top.get(k) for k in ("upper", "admin", "vote")]
+    up = data.get("upper")
+    if isinstance(up, dict):
+        out.append(up.get("top"))
+    tr = data.get("top_replies")
+    if isinstance(tr, list):
+        out += tr
+    return [x for x in out if isinstance(x, dict)]
+
+
 async def _find_reply(aid: int, rpid: int, root: int, login: bool) -> tuple[dict | None, list[dict]]:
     """找 rpid。返回 (找到的那条, 看到的列表)。
     顶层：/x/v2/reply/main?mode=2（按时间，匿名只给最新 3 条；登录给 20 条/页，翻 3 页）。
@@ -385,11 +410,22 @@ async def _find_reply(aid: int, rpid: int, root: int, login: bool) -> tuple[dict
         urls = [f"https://api.bilibili.com/x/v2/reply/main?type=1&oid={aid}&mode=2&next={n}&ps=20" for n in pages]
         urls.append(f"https://api.bilibili.com/x/v2/reply/main?type=1&oid={aid}&mode=3&next=0&ps=20")   # 热评第一页
     for i, url in enumerate(urls):
-        d = await _get_json(url, jar)
-        reps = ((d or {}).get("data") or {}).get("replies") or []
+        try:
+            d = await _get_json(url, jar)
+        except ResponseCodeException as e:
+            if getattr(e, "code", None) in _RISK_CODES:
+                raise _Blocked(e.code) from e
+            raise
+        except BiliError as e:
+            if (e.extra or {}).get("code") in _RISK_CODES:
+                raise _Blocked(e.extra["code"]) from e
+            raise
+        data = (d or {}).get("data") or {}
+        reps = data.get("replies") or []
         if "mode=3" not in url:
             seen.extend(reps)
-        hit = next((x for x in reps if int(x.get("rpid") or 0) == rpid), None)
+        tops = [] if root else _top_replies(data)           # pinned (#0104)
+        hit = next((x for x in tops + reps if int(x.get("rpid") or 0) == rpid), None)
         if hit:
             return hit, seen
         if root and len(reps) < 20:
@@ -399,6 +435,14 @@ async def _find_reply(aid: int, rpid: int, root: int, login: bool) -> tuple[dict
 
 
 async def _verify_one(bvid: str, rpid: int, root: int) -> dict:
+    try:
+        return await _verify_one_inner(bvid, rpid, root)
+    except _Blocked as e:
+        return {"bvid": bvid, "rpid": rpid, "status": "blocked", "code": e.code,
+                "hint": core.say("act._verify_one.10", code=e.code)}
+
+
+async def _verify_one_inner(bvid: str, rpid: int, root: int) -> dict:
     info = await video.Video(bvid=bvid, credential=core.get_cred(required=False)).get_info()
     aid = int(info["aid"])
     base = {"bvid": bvid, "rpid": rpid}

@@ -153,8 +153,9 @@ export function nightMetrics(db: Db, o: { now: number; day: string; night: strin
   };
   const ms = wake.filter((r) => warm(Number(r.at))).map((r) => Number(r.ms)).sort((a, b) => a - b);
   // 同一件事接着做带上的页（carry）不算：那几页不是门槛挑的、又是她上次翻过的，混进来翻开率虚高，夜里会照着它降门槛
+  // 开工页和它连着的页（pinned / linked，#0116）同理：不是按门槛挂的
   const judgedPages = (r: { mounted: string }): Array<{ id: string }> => {
-    try { return (JSON.parse(r.mounted) as Array<{ id: string; carry?: boolean }>).filter((p) => !p.carry); } catch { return []; }
+    try { return (JSON.parse(r.mounted) as Array<{ id: string; carry?: boolean; pinned?: boolean; linked?: boolean }>).filter((p) => !p.carry && !p.pinned && !p.linked); } catch { return []; }
   };
   const pages = rows.flatMap((r) => judgedPages(r).map((p) => ({ at: Number(r.at), region: r.region, id: p.id })));
   const opens = all<{ at: number; region: string; page_id: string | null }>(db, "SELECT at, region, page_id FROM learn_open WHERE at >= ? AND at < ?", since, o.now + OPEN_WINDOW_MS);

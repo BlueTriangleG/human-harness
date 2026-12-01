@@ -212,7 +212,8 @@ fi
 say "Installing HH's packages (npm ci): the first time about 140 MB to download, 330 MB on disk, most of it the Claude Code binary the Agent SDK brings; a minute or two on a good connection." \
     "安装 HH 用的包（npm ci）：第一次要下约 140 MB，装好约 330 MB，大半是 Agent SDK 自带的 Claude Code；网速正常的话一两分钟。"
 tries=0
-until npm ci --ignore-scripts --no-audit --no-fund --loglevel=error; do retry \
+# --no-update-notifier: npm's own notice of a newer npm is not for the person installing HH
+until npm ci --ignore-scripts --no-audit --no-fund --no-update-notifier --loglevel=error; do retry \
   "Installing HH's packages (npm ci) stopped: npm says why in the lines just above. Most often it is the network: check that this Mac is online (and the proxy or npm registry, if you set one)." \
   "安装 HH 用的包（npm ci）中途停了：原因是 npm 在上面打的那几行。最常见的是网络：看看这台 Mac 连上网了没有（设过代理或 npm 源的话也看看）。"; done
 # --prepare (an upgrade getting a new copy ready beside the one in use): the checks, the Node and the packages, no role

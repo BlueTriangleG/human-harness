@@ -18,4 +18,5 @@ export const machine = {
   lockFree: "空着",
   lockStale: "{who}（拿锁的进程已经不在了）",
   none: "没有",
+  needsYou: "要你管",
 } as const;

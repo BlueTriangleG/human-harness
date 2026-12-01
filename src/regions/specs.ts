@@ -1,6 +1,7 @@
 // 脑区定义：每个脑区是什么、用什么模型、能用哪些工具、在别的脑区眼里叫什么。
 // 角色说明放在会话第一条消息里（不进系统提示），这样所有脑区共用同一份前缀缓存。
 import type { Config } from "../config.ts";
+import { speechCfg } from "../config.ts";
 import { MEM_LIKE_TOOLS, MEM_READ_TOOLS, MEM_WRITE_TOOLS } from "../tools/memtools.ts";
 import { B } from "../lang/index.ts";
 
@@ -14,12 +15,18 @@ export interface RegionSpec {
   label: string;          // 记忆里怎么标它：主线是空的（就是自己），另一头、下意识这些才标出来
   roleText: string;       // 会话第一条消息
   tools: readonly string[];
-  /** 能不能对外发消息；speech 只能发短句 */
-  outlet: "full" | "short" | "none";
+  /** 能不能对外发消息（short：只能发短句；message：只放行 message 工具，最终回复不发，一边做着的那头用；none：不开口） */
+  outlet: "full" | "short" | "message" | "none";
   /** 只给这些内置工具（不写 = 全套）；下意识只能看，不能动手 */
   builtinTools?: readonly string[];
   /** false = 不挂 B站 等外部 MCP 和技能插件 */
   external?: boolean;
+  /** 开场（角色说明 + 经历）放进系统提示的第二块、会话一开就定下（内核支持 systemTail 时；能预热），第一句话就只是那句话 */
+  introInSystem?: boolean;
+  /** 开场的经历跟主线当前会话同一个起点（主线开着时；没开就照 tailTokens），#0099 第 3 步 */
+  introFromMain?: boolean;
+  /** 退路模型顶替时，只给那一次请求的提醒（SessionSpec.fallbackNote） */
+  fallbackNote?: string;
 }
 
 /** 自查的工具：和书架目录一起上线（learning.shelf 开着才给，不然她看不到书架却能自查，A–C 阶段的行为就变了） */
@@ -30,7 +37,7 @@ const LEARN_WORKLIST_TOOL = "learn_worklist";
 const LEARN_CHECK_TOOL = "learn_check";
 
 const MAIN_TOOLS = ["message", "sticker", "jot_down", "on_it", "set_bar", "done_with", "mull_over", "remind", "reminders", "goals", "hands", "recall", ...MEM_READ_TOOLS, ...MEM_LIKE_TOOLS] as const;
-const SIDE_TOOLS = ["jot_down", "on_it", "set_bar", "done_with", "remind", "reminders", "goals", "hands", "recall", ...MEM_READ_TOOLS, ...MEM_LIKE_TOOLS] as const;
+const SIDE_TOOLS = ["message", "jot_down", "on_it", "set_bar", "done_with", "remind", "reminders", "goals", "hands", "recall", ...MEM_READ_TOOLS, ...MEM_LIKE_TOOLS] as const;
 
 /** 前台能看到的文字里不能有的词（她只知道这都是自己的脑子，不知道怎么分的） */
 export const STRUCTURE_WORDS = /另一头|后台|主线|副线|meanwhile|\bside\b|几条线|最多同时|前台|分身|另一个我/;
@@ -43,20 +50,21 @@ export function regionSpecs(cfg: Config): RegionSpec[] {
   const night = cfg.learning.shelf ? [LEARN_WORKLIST_TOOL, LEARN_CHECK_TOOL] : [];
   // computer only for an instance that lists it (tools.extra); it keeps its place before browser, since the replay records each list in order
   const computer = cfg.tools.extra.includes("computer") ? ["computer"] : [];
+  const mainRoleText =
+    B.specs.mainRole +
+    B.specs.mainMultitasking +
+    B.specs.mainSenses +
+    B.specs.mainRhythm +
+    B.specs.mainHeavyWorkToHands;
   const specs: RegionSpec[] = [
     {
       id: "main", role: "main", tier: "opus", label: "", outlet: "full", tools: [...MAIN_TOOLS, ...computer, "browser", "what_reaches_me", "people_i_know", ...ask],
-      roleText:
-        B.specs.mainRole +
-        B.specs.mainMultitasking +
-        B.specs.mainSenses +
-        B.specs.mainRhythm +
-        B.specs.mainHeavyWorkToHands,
+      roleText: mainRoleText,
     },
   ];
   for (let i = 1; i <= cfg.regions.sideThreads; i++) {
     specs.push({
-      id: `side-${i}`, role: "side", tier: "opus", label: "", outlet: "none", tools: [...SIDE_TOOLS, ...computer, "browser", ...ask],
+      id: `side-${i}`, role: "side", tier: "opus", label: "", outlet: "message", tools: [...SIDE_TOOLS, ...computer, "browser", ...ask],
       roleText:
         B.specs.sideRole +
         B.specs.sideSetBar +
@@ -79,7 +87,15 @@ export function regionSpecs(cfg: Config): RegionSpec[] {
       B.specs.deepNoMetaTalk +
       B.specs.deepStaySilent,
   });
-  specs.push({
+  // 电话那一路开着（speech.enabled，#0099）：不对外发（话走电话），工具只有递活、翻记忆、挂电话；hand_off / end_call 是 src/speech/line.ts 的。
+  // 第 3 步（主人 11-21「prompt 应该跟主大脑一样」）：开场是主线的规矩全文、末尾加电话那段；经历跟主线当前会话同一个起点；默认 Sonnet。
+  // 关着：跟以前一模一样
+  specs.push(speechCfg(cfg).enabled ? {
+    id: "speech", role: "speech", tier: speechCfg(cfg).model, label: "", outlet: "none", tools: ["hand_off", "recall", "end_call"], external: false,
+    // Haiku 关着想会把要求念出来、嘴上答应不调 hand_off（lab 11-21）：收紧的那段一直带着
+    roleText: mainRoleText + B.specs.speechOnCall + (speechCfg(cfg).model === "haiku" ? B.specs.speechTight : ""),
+    introInSystem: true, introFromMain: true, fallbackNote: B.specs.speechFallbackNote,
+  } : {
     id: "speech", role: "speech", tier: "haiku", label: B.specs.speechLabel, outlet: "short", tools: ["message", "jot_down"],
     roleText:
       B.specs.speechRole +
@@ -125,7 +141,12 @@ export function modelOf(cfg: Config, spec: Pick<RegionSpec, "tier"> & { role?: R
  * （11-13 两档都换成 Fable 后，支线和翻页用的海马全起不来）。
  */
 export function fallbackFor(cfg: Config, spec: Pick<RegionSpec, "tier" | "outlet"> & { role?: Role }): string | undefined {
-  if (spec.tier !== "opus" || spec.outlet !== "none") return undefined;
+  // 电话那一路：被拒了换另一个模型答这一句（#0099 第 3 步，lab 11-21 Sonnet 带主线那么多经历时 10 句拒 4 句）；默认 Haiku，退路 Sonnet
+  if (spec.role === "speech" && speechCfg(cfg).enabled) {   // 电话线关着：跟以前一样，speech 区没有退路
+    const other = spec.tier === "haiku" ? cfg.models.sonnet : cfg.models.haiku;
+    return other && other !== modelOf(cfg, spec) ? other : undefined;
+  }
+  if (spec.tier !== "opus" || (spec.outlet !== "none" && spec.outlet !== "message")) return undefined;
   const fallback = cfg.models.sonnet;
   return fallback && fallback !== modelOf(cfg, spec) ? fallback : undefined;
 }

@@ -4,10 +4,10 @@
 // Human.app which role the folder is. Human.app (this computer's roles, the menu bar) is the owner's, in the owner's
 // ~/Applications: it starts no job and is given no privacy grant, so it is signed ad hoc.
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { launchdLabels, roleNames, type Config } from "../config.ts";
 import { adminAccount } from "../console/owner.ts";
@@ -101,8 +101,23 @@ export function colorOf(id: string): string {
   return `#${[f(0), f(8), f(4)].map((x) => x.toString(16).padStart(2, "0")).join("")}`;
 }
 
+/** The apps' sources (apps/macos) as one hash: build.sh writes it into the app it builds (HHSource), so an app built from older sources can be told */
+export function appSource(): string {
+  const root = join(REPO, "apps", "macos"), h = createHash("sha256");
+  const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]);
+  for (const f of walk(root).sort()) h.update(`${relative(root, f)}\0`).update(readFileSync(f)).update("\0");
+  return h.digest("hex").slice(0, 16);
+}
+
+/** Whether an app was built from the current sources: yes, no, or not known (none there, or built before apps said) */
+export function builtFromHere(app: string): boolean | null {
+  try { const m = /<key>HHSource<\/key><string>([0-9a-f]+)<\/string>/.exec(readFileSync(join(app, "Contents", "Info.plist"), "utf8")); return m ? m[1] === appSource() : null; } catch { return null; }
+}
+/** Human.app: built from the current sources (builtFromHere) */
+export const humanFromHere = (): boolean | null => builtFromHere(HUMAN);
+
 /** Human.app is there and names this repository's hh (an older one has no "+ New Human" to offer) */
-function humanKnowsHh(): boolean {
+export function humanKnowsHh(): boolean {
   try { return readFileSync(join(HUMAN, "Contents", "Info.plist"), "utf8").includes(`<key>HHCommand</key><string>${join(REPO, "bin", "hh")}</string>`); } catch { return false; }
 }
 
@@ -111,7 +126,7 @@ function humanKnowsHh(): boolean {
  *  Finder has no PATH to find one) */
 export async function buildHuman(): Promise<string> {
   mkdirSync(dirname(HUMAN), { recursive: true });
-  await run(BUILD, [HUMAN, "ai.hh.human", "Human", "-"], { HH_COMMAND: join(REPO, "bin", "hh"), HH_NODE: process.execPath });
+  await run(BUILD, [HUMAN, "ai.hh.human", "Human", "-"], { HH_COMMAND: join(REPO, "bin", "hh"), HH_NODE: process.execPath, HH_SOURCE: appSource() });
   return HUMAN;
 }
 
@@ -137,7 +152,7 @@ export async function buildApp(cfg: Config, rebuild = false): Promise<{ built: b
   const app = cfg.launchd!.app!, name = roleNames(cfg).me || cfg.id;
   const { keychain, sha1 } = await signingIdentity(join(cfg.stateDir, "app"), cfg.id);
   const built = rebuild || !(await intact(app, cfg.id, sha1));
-  if (built) await run(BUILD, [app, `ai.hh.role.${cfg.id}`, name, sha1, keychain, ...(cfg.avatar ? [cfg.avatar] : [])], cfg.avatar ? undefined : { HH_ICON_LETTER: initialOf(name), HH_ICON_COLOR: colorOf(cfg.id) });
+  if (built) await run(BUILD, [app, `ai.hh.role.${cfg.id}`, name, sha1, keychain, ...(cfg.avatar ? [cfg.avatar] : [])], { HH_SOURCE: appSource(), ...(cfg.avatar ? {} : { HH_ICON_LETTER: initialOf(name), HH_ICON_COLOR: colorOf(cfg.id) }) });
   writeFileSync(join(dirname(app), "role.json"), `${JSON.stringify({ id: cfg.id, name, account: userInfo().username, port: await consolePort(cfg), lang: cfg.lang || DEFAULT_LANG }, null, 2)}\n`);
   return { built, human: adminAccount() && (rebuild || !humanKnowsHh()) ? await buildHuman() : undefined };
 }

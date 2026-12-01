@@ -11,7 +11,7 @@ import { kvSet, one, type Db } from "../store/db.ts";
 import { OpenAIEmbedder, loadOpenAIKey, type Embedder } from "../memory/events/embed.ts";
 import type { EventMemory } from "../memory/events/memory.ts";
 import { CentralMemory } from "../memory/central.ts";
-import { NoteAssociator } from "./associate.ts";
+import { COLD_KEY, NoteAssociator } from "./associate.ts";
 import { CoverIndex, ItemIndex } from "./covers.ts";
 import { KeywordDecisions, OpenAIDecisions, type Judge } from "./decisions.ts";
 import { assignIds, QUIET_MS } from "./ids.ts";
@@ -19,9 +19,10 @@ import { curateShelf } from "./curator.ts";
 import { rebuildLinks } from "./graph.ts";
 import { readShelfRules, SHELF_FILE } from "./layers.ts";
 import { scanShelf, type Shelf } from "./notebook.ts";
-import { classifyRecurrences, localDay, previousNight, renderWeekly, replayScore, runReplay, shiftDay, weekly, worklist } from "./score.ts";
+import { classifyRecurrences, coldPages, localDay, previousNight, renderWeekly, replayScore, runReplay, shiftDay, weekly, worklist } from "./score.ts";
 import { shelfDirOf } from "./shelf.ts";
 import { nightTune } from "./tuner.ts";
+import { param } from "./params.ts";
 import { L } from "../lang/index.ts";
 
 export interface LearningRuntime {
@@ -255,6 +256,11 @@ export function createLearningRuntime(o: {
       if (r.problem) log.warn("learning: shelf rules file", { problem: r.problem });
       const report = reportPath(day);
       if (r.text && report && existsSync(report)) appendFileSync(report, `\n\n${r.text}\n`);
+    });
+    // the pages mid-work leaves out: brought up again and again and never opened (midwork.coldDays 0 = off)
+    await step("cold", () => {
+      const coldDays = param(db, "midwork.coldDays");
+      kvSet(db, COLD_KEY, JSON.stringify({ at: o.now(), ids: coldDays > 0 ? coldPages(db, o.now(), coldDays, param(db, "midwork.coldMounts")) : [] }));
     });
     const recur = await classify(shelf, days);
     const tonight = localDay(o.now(), o.tz);

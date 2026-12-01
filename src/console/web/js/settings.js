@@ -3,6 +3,11 @@ import { HH, T } from "./i18n.js";
 import { $, el } from "./core.js";
 import { hm } from "./timeline.js";
 import { keyBlock } from "./openai.js";
+import { loadClaude } from "./claude.js";
+import { loadEnv } from "./env.js";
+import { configBlock, editable, labelOf } from "./config.js";
+import { channelBlock, claims, labelOf as channelLabel } from "./channels.js";
+import { upgradeBlock, claims as upgradeClaims, labelOf as upgradeLabel } from "./upgrade.js";
 // ---------- 设置：系统权限 ----------
 // 一个程序一组，每项一行：哪项权限、为什么要、给了没有。没给的那项有个按钮，在主人的浏览器里打开系统设置的那一页
 // （x-apple.systempreferences: 链接，服务端只放这一种），旁边写要加的程序和怎么点；查不了的照检查说的写。这一页不替人点任何东西
@@ -79,16 +84,24 @@ function keyHint(s) {
 
 async function loadKey() {
   const s = await readKey();
-  $("#okeyhead").hidden = $("#okey").hidden = !s;
   keyHint(s);
-  if (!s) return;
+  if (!s) { $("#okey").replaceChildren(el("p", "hint offline", T("env.failed"))); return; }
   $("#okey").replaceChildren(keyBlock({
     T, status: () => fetch("/api/openai").then((r) => r.json()), onStatus: keyHint,
     check: (key) => post("/api/openai/check", key ? { key } : {}), save: (key) => post("/api/openai/key", { key }), remove: () => post("/api/openai/remove", {}),
   }));
 }
 
-function loadSettings() { loadKey(); loadPermissions(false); }
+/** settings: the environment, each block opened under the row it sets right (and read then) */
+function loadSettings() {
+  loadEnv({
+    "claude-login": { box: "claude", load: loadClaude }, openai: { box: "okey", load: loadKey }, grants: { box: "perms", load: () => loadPermissions(false) },
+    // what the app may change of the config: a form of its own for each item (config.js)
+    config: { make: configBlock, has: editable, label: labelOf },
+    channels: { make: channelBlock, claims, label: channelLabel },
+    upgrade: { make: upgradeBlock, claims: upgradeClaims, label: upgradeLabel },
+  });
+}
 
 // ---------- 给别的文件用的 ----------
 export { loadPermissions, loadSettings, keyHint, readKey };

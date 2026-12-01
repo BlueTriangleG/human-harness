@@ -66,18 +66,21 @@ export function pageIndex(shelf: Shelf): { byRel: Map<string, Page>; resolve: (m
 /** ref：每页正文里提到的别的页（同一对只算一条，次数记在 n） */
 export function refLinks(shelf: Shelf, read: (rel: string) => string | null): Link[] {
   const ix = pageIndex(shelf);
+  return [...ix.byRel.values()].flatMap((p) => refsOf(p, ix, read));
+}
+
+/** 一页的 ref 线（它正文里提到的别的页；ix 是 pageIndex(书架)）：开工时开工页还没进 learn_link 就当场算这一页 */
+export function refsOf(p: Page, ix: ReturnType<typeof pageIndex>, read: (rel: string) => string | null): Link[] {
+  const text = read(p.rel);
+  if (!text) return [];
   const out = new Map<string, Link>();
-  for (const p of ix.byRel.values()) {
-    const text = read(p.rel);
-    if (!text) continue;
-    for (const m of mentions(text)) {
-      const q = ix.resolve(m);
-      if (!q || q === p) continue;
-      const key = `${p.ids[0]}>${q.ids[0]}`;
-      const l = out.get(key) ?? { a: p.ids[0]!, b: q.ids[0]!, kind: "ref" as const, weight: 1, n: 0 };
-      l.n += 1;
-      out.set(key, l);
-    }
+  for (const m of mentions(text)) {
+    const q = ix.resolve(m);
+    if (!q || q === p) continue;
+    const key = `${p.ids[0]}>${q.ids[0]}`;
+    const l = out.get(key) ?? { a: p.ids[0]!, b: q.ids[0]!, kind: "ref" as const, weight: 1, n: 0 };
+    l.n += 1;
+    out.set(key, l);
   }
   return [...out.values()];
 }

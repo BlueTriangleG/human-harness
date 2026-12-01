@@ -27,7 +27,11 @@ export interface Entry {
 export interface SeqGap { after: number; upTo: number; keep?: string }
 
 /** 记忆里怎么标来源；e 是这一条（按它发生的时间标当时在做的事） */
-export interface Labeler { (src: string, e?: Entry): string }
+export interface Labeler {
+  (src: string, e?: Entry): string;
+  /** 这句「说」是从哪条渠道说出去的（电话）：给了就跟发出去的消息一样记成「记下：（…）原文」，不给就是平常的「说：」（#0099 第 4 步） */
+  sayVia?: (e: Entry) => string | null;
+}
 
 const HALF_HOUR = 30 * 60_000;
 
@@ -240,6 +244,27 @@ export function truncate(text: string, maxChars: number, seq: number): string {
 /** 她自己的工具（决定和说过的话）：入参全文保留，压缩视角里也不折 */
 export const SELF_TOOLS = new Set(["message", "jot_down", "on_it", "set_bar", "done_with", "meanwhile", "think_it_over", "remind", "goals", "hands", "recall", "computer", "ack"]);
 
+/**
+ * 快脑（speech）的 fold 视角里不折的（#0099 第 8 步，review0099a r40、岚 11-23 17:10）：SELF_TOOLS，加上带她做了什么、对谁说了什么的。
+ * 只给快脑：SELF_TOOLS 是下意识的 fold、主线和旁支的 sync、锚点三处共用的，那几处照旧。翻记忆、查东西、列表照样折
+ * （remember、recall_*、my_likes、reminders、what_do_i_know、browser 看页面、people_i_know / what_reaches_me 的 list、try）
+ */
+export const SPEECH_KEEP_TOOLS = new Set([...SELF_TOOLS, "like", "sticker", "mull_over", "hand_off"]);
+const WRITES: Record<string, ReadonlySet<string>> = {
+  browser: new Set(["type"]),                                          // 往页面里写字（发帖、评论、填表）：写的字和网址
+  people_i_know: new Set(["add", "update", "remove"]),                  // 记关于一个人的事
+  what_reaches_me: new Set(["add", "edit", "remove", "move"]),          // 改「谁的消息能到我这」
+};
+/** 快脑看这次动作要不要原样：名单上的，或者 browser / people_i_know / what_reaches_me 往外写、改东西的那几种 */
+export function speechKeeps(e: Entry): boolean {
+  const tool = typeof e.meta?.tool === "string" ? e.meta.tool : "";
+  if (SPEECH_KEEP_TOOLS.has(tool)) return true;
+  const w = WRITES[tool];
+  if (!w) return false;
+  const action = pick(e.text, "action");
+  return action !== null && w.has(action);
+}
+
 const FOLD_THINK_CHARS = 200;
 const FOLD_ERROR_CHARS = 200;
 /** 主意识之间同步：动作参数最多给这么多字，出错的结果留这么多字 */
@@ -307,7 +332,10 @@ export interface RenderOpts {
   viewer?: string;
   /** 每行末尾带上它的编号（翻页压缩用：压出来的每件事要能顺着编号翻回原样） */
   seqs?: boolean;
-  /** sync 视角里这个脑区自己的记录照原样（翻页压缩照主线眼前的样子：她自己的原样，别人的折起来） */
+  /**
+   * sync 视角里这个脑区自己的记录照原样（翻页压缩照主线眼前的样子：她自己的原样，别人的折起来）；
+   * fold 视角里只管「想」：这个脑区的想不截（快脑看主线的，#0099 第 8 步），工具过程照样折
+   */
   fullFor?: string;
   /** 这个会话里已经说明过一次：抬头只留一句短的（11-02：每段增量都带整段说明，一页里光抬头就上万） */
   brief?: boolean;
@@ -318,6 +346,10 @@ export interface RenderOpts {
   thinkChars?: number;
   /** 进提示前折成一句（memory.promptFolds）：真人的话只换字，别的命中就整条换；不给 = 原样 */
   folds?: PromptFolds;
+  /** fold 视角里哪些动作照原样：不给就是 SELF_TOOLS（下意识）；快脑给 speechKeeps */
+  keepWhole?: (e: Entry) => boolean;
+  /** 这个脑区有 recall：fold 的抬头才说「要细节用 recall 翻原文」。不给 = 有 */
+  recall?: boolean;
 }
 
 /** 一段「想」折成一行：空白并成一个空格，长了截断带编号 */
@@ -399,7 +431,7 @@ export function renderMemory(entries: Entry[], label: Labeler, opts: RenderOpts)
     }
     if (fold) {
       const tool = typeof e.meta?.tool === "string" ? e.meta.tool : null;
-      if (e.kind === "act" && !(tool && SELF_TOOLS.has(tool))) {
+      if (e.kind === "act" && !(opts.keepWhole ? opts.keepWhole(e) : tool !== null && SELF_TOOLS.has(tool))) {
         const r = typeof e.meta?.id === "string" ? results.get(e.meta.id) : undefined;
         if (r) used.add(r.seq);
         push(e.seq, M.central.foldActLine(t, who(e.src, "act", e), foldAct(e), foldResult(r), e.seq));
@@ -410,18 +442,20 @@ export function renderMemory(entries: Entry[], label: Labeler, opts: RenderOpts)
         push(e.seq, M.central.foldResultLine(t, who(e.src, "result", e), e.meta?.error === true ? foldResult(e) : M.central.foldResultSize(e.text.length, e.seq)));
         continue;
       }
-      if (e.kind === "think" && e.text.length > FOLD_THINK_CHARS) {
+      if (e.kind === "think" && e.text.length > FOLD_THINK_CHARS && e.src !== opts.fullFor) {   // fullFor 的想照原样（快脑看主线的，#0099 第 8 步）
         push(e.seq, M.central.foldThinkLine(t, who(e.src, "think", e), e.text.slice(0, FOLD_THINK_CHARS), e.seq));
         continue;
       }
     }
+    const via = e.kind === "say" ? label.sayVia?.(e) ?? null : null;
+    if (via !== null) { push(e.seq, M.central.line(t, M.central.verb.note, via + truncate(e.text, opts.maxItemChars, e.seq))); continue; }
     const verb = `${who(e.src, e.kind, e)}${e.kind === "say" && unsent.has(e.seq) ? M.central.unsent : ""}`;
     push(e.seq, M.central.line(t, verb, truncate(e.kind === "act" ? actText(e) : e.text, opts.maxItemChars, e.seq)));
   }
   if (!lines.length) return "";   // 只剩看不见的标记行（那段话在上一段增量里）
   return [
     `<${M.central.tag}>`,
-    M.central.intro(opts.brief === true, fold, sync),
+    M.central.intro(opts.brief === true, fold, sync, opts.recall !== false),
     ...lines,
     `</${M.central.tag}>`,
   ].join("\n");

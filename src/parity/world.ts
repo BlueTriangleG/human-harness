@@ -7,6 +7,7 @@
 // 故意不照抄的（都不是她读得到的字，也不改系统往外做的事）：
 // - 启动时的备份（snapshotAtBoot）、重启闸门、健康标记、看守（repair/）：回放不重启、不部署；
 // - 真网关的连接和认证（换成记录用的假网关）、控制 socket 本身（场景直接调大脑的入口）；
+// - 说话接口（src/voice/server.ts，speech.voice.enabled 才起）：127.0.0.1 上的一个端口和每通电话起的 Python 工作进程，离线的世界里不开（#0099）；
 // - 启动时对浏览器调试端口的那一眼（hhd.ts main() 里的 browser.holder()）：它看这台机器的进程和一个本地端口，离线的世界里不碰；
 // - 入口漏带实例配置的留痕和 hhd 定期读它（instance-trace.ts：reportMisconfigTrace、statusExtraOf）：那是整台机器共用的一个文件，回放不去读也不去写；
 // - 事件循环卡顿自检（watchLoop）和控制命令的慢调用计时：量的是真时间，虚拟时钟下没有意义，只写诊断日志；
@@ -16,7 +17,9 @@
 // - The OpenAI key read once at start, and the restart once she is calm when secrets.json holds another (832490765):
 //   a replay never changes the role's secrets, so the world gives the key (or none) at the start and never restarts;
 //   likewise the restart once she is calm when the code under hhd was upgraded (package.json's version changed): a replay
-//   runs one version of the code from start to end;
+//   runs one version of the code from start to end; and the one when the owner changed the instance config in the app
+//   (the config-changed mark), with hhd's start time in the status: a replay changes no config and has no app; and the
+//   one the owner asked for in the app with nothing changed (the restart-asked mark, restartPending): a replay has no app;
 // - 进程信号的收尾（SIGTERM / SIGINT）：w.close() 照 shutdown 的先后停大脑、收电脑、关库。
 // - Starting and stopping the channels (channels.start / stop in hhd): the world connects nothing; scenarios hand messages to
 //   brain.fromChannel themselves. Their send is mirrored: it is the way out the replay records.

@@ -9,6 +9,7 @@
 .mwho b { font-size: var(--fs-3); font-weight: 600; }
 .msub { font-size: var(--fs-1); color: var(--muted); }
 .mdot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--m-idle); }
+.mneeds { flex: none; margin-left: auto; padding: 1px 8px; border-radius: 9px; background: var(--err); color: var(--paper); font-size: var(--fs-1); font-weight: 600; white-space: nowrap; }
 .mdot.busy { background: var(--m-busy); } .mdot.asleep { background: var(--m-asleep); } .mdot.trouble, .mdot.down { background: var(--err); }
 :root { --m-idle: #2f8a4f; --m-busy: #2f6fb3; --m-asleep: #9aa3ad; }
 #mmain { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; }

@@ -41,7 +41,7 @@ test("假内核跟真 SDK 一样：退路模型和主模型相同，开会话当
 test("fallbackFor：不对外说话的 opus 区才带；sonnet 档和 opus 档同一个模型就不带", () => {
   const two = loadConfig({ models: { opus: "opus-x", sonnet: "sonnet-x", haiku: "haiku-x" } });
   const same = loadConfig({ models: { opus: "fable-x", sonnet: "fable-x", haiku: "haiku-x" } });
-  const silent = (cfg: typeof two) => regionSpecs(cfg).filter((x) => x.tier === "opus" && x.outlet === "none").map((x) => x.id);
+  const silent = (cfg: typeof two) => regionSpecs(cfg).filter((x) => x.tier === "opus" && x.outlet !== "full" && x.outlet !== "short").map((x) => x.id);
   assert.deepEqual(silent(two), ["side-1", "side-2", "deep", "hippocampus"]);
   for (const x of regionSpecs(two)) assert.equal(fallbackFor(two, x), silent(two).includes(x.id) ? "sonnet-x" : undefined, x.id);
   for (const x of regionSpecs(same)) assert.equal(fallbackFor(same, x), undefined, x.id);

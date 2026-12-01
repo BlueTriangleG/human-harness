@@ -46,6 +46,8 @@ export interface ModuleContext {
   log(level: "info" | "warn" | "error", msg: string, data?: Record<string, unknown>): void;
   /** Run one of the module's scripts by the command convention (environment, working directory, time limit) */
   run(script: string, argv: readonly string[], o?: { stdin?: string; timeoutMs?: number }): Promise<CommandResult>;
+  /** One of the module's sentences (texts.<lang>.json over texts.json, in the language this context speaks), {name}s filled from vars; the key itself when there is none */
+  text(key: string, vars?: Readonly<Record<string, string | number>>): string;
   /** What the role's bridged channel of this name still lacks (file, bridge, connection, the owner's ids); app: the bridge under bridge/ */
   channelCheck(name: string, app: string): Promise<CheckItem[]>;
   /** Leave the role a reminder: at due (ms, default now) it wakes the role like any reminder. Only inside hhd, not in hh modules */
@@ -70,6 +72,8 @@ export interface ModuleTool {
 
 /** A hook or timer body: its text, or a throw (logged; that part is left out) */
 export interface ModuleHook { timeoutMs: number; run(m: ModuleContext): Promise<string> }
+/** The evening reflection's ledger: the module's facts of the day (one a line; HH numbers them), "" for none */
+export interface ReflectHook { timeoutMs: number; run(m: ModuleContext, day: string): Promise<string> }
 
 export interface ModuleTimer {
   name: string;
@@ -104,8 +108,8 @@ export interface McpServer {
 }
 
 export type CheckStatus = "ok" | "setup" | "broken";
-/** One line of a self-check: fine, needs a person to set something up (says what), or broken (says why) */
-export interface CheckItem { status: CheckStatus; text: string }
+/** One line of a self-check: fine, needs a person to set something up (says what), or broken (says why); install: `hh modules install` fixes it (packages missing) */
+export interface CheckItem { status: CheckStatus; text: string; install?: true }
 
 export interface ModuleSpec {
   name: string;
@@ -130,7 +134,7 @@ export interface ModuleSpec {
   senses?: readonly string[];
   /** Which kind (src/gate/sources.ts) each of those sources is, e.g. { hands: ["cc"] }; the role's own table (senses.sources) wins for a source it names */
   senseKinds?: Partial<Record<SourceKind, readonly string[]>>;
-  hooks?: { situation?: ModuleHook; beforeSleep?: ModuleHook; wake?: ModuleHook };
+  hooks?: { situation?: ModuleHook; beforeSleep?: ModuleHook; wake?: ModuleHook; reflect?: ReflectHook };
   timers?: readonly ModuleTimer[];
   processes?: readonly ModuleProcess[];
   services?: readonly ModuleService[];

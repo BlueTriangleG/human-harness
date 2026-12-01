@@ -121,11 +121,14 @@ export async function removeCommand(argv: readonly string[], deps: RemoveDeps = 
     if ((await deps.confirm(`${B.remove.plan(plan.join("\n"))}\n${B.remove.confirm(id)}`)) !== id) return B.remove.cancelled;
   }
 
-  const lines: string[] = [];
+  const lines: string[] = [], running: string[] = [];
   for (const j of jobs) {
     const r = await deps.services.uninstall(j.label);
     lines.push(r.code === 0 ? B.remove.stopped(j.label) : B.remove.notLoaded(j.label), ...r.removed.map((f) => B.remove.gone(f)));
+    if (r.running) running.push(`${j.label} (pid ${r.running})`);
   }
+  // a process of its still running would write into what is deleted: nothing is, and it is said
+  if (running.length) throw new Error([...lines, B.remove.stillRunning(running.join(", "))].join("\n"));
   // its app's windows and pages, which launchd did not start: closed before the app goes
   if (app) {
     const ps = await deps.run("/bin/ps", ["-A", "-o", "pid=,command="]);
@@ -134,7 +137,12 @@ export async function removeCommand(argv: readonly string[], deps: RemoveDeps = 
       try { process.kill(Number(m[1]), "SIGTERM"); lines.push(B.remove.closed(m[1]!, m[2]!.slice(0, 120))); } catch { /* gone already */ }
     }
   }
-  const rm = (f: string) => { if (!existsSync(f)) return; rmSync(f, { recursive: statSync(f).isDirectory(), force: true }); lines.push(B.remove.gone(f)); };
+  // what will not go (a file written into it meanwhile, after the retries) is said at the end, and the command fails
+  const failed: string[] = [];
+  const rm = (f: string) => {
+    if (!existsSync(f)) return;
+    try { rmSync(f, { recursive: statSync(f).isDirectory(), force: true, maxRetries: 5, retryDelay: 200 }); lines.push(B.remove.gone(f)); } catch { failed.push(f); }
+  };
   files.forEach(rm);
   // the folders hh setup made for it, when nothing else is in them now
   for (const d of [join(deps.home, "HH"), ...(appDir ? [dirname(appDir)] : [])]) try { if (!readdirSync(d).length) { rmSync(d, { recursive: true }); lines.push(B.remove.gone(d)); } } catch { /* not there */ }
@@ -146,6 +154,7 @@ export async function removeCommand(argv: readonly string[], deps: RemoveDeps = 
     const tcc = await deps.run("/usr/bin/tccutil", ["reset", "All", `ai.hh.role.${id}`]);
     lines.push(tcc.code === 0 ? B.remove.grantsReset(`ai.hh.role.${id}`) : B.remove.grantsLeft(`ai.hh.role.${id}`));
   }
+  if (failed.length) throw new Error([...lines, ...why, ...left.map((p) => B.remove.left(p)), B.remove.notGone(failed.join("\n"))].join("\n"));
   lines.push(...why, ...left.map((p) => B.remove.left(p)), B.remove.done(id));
   // the last role gone: the PATH line ./setup added stays (Claude Code's own claude may be in that folder too), and is named
   if (!(await deps.services.list("ai.hh.")).length) {

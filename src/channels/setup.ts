@@ -1,14 +1,19 @@
 // Setting a bridged channel up for a role, and saying what is still missing. The two bridge modules (modules/whatsapp,
 // modules/qq) check their channel through channelCheck; `hh channels add` writes what a person would otherwise write by
-// hand (docs/new-role.md step 4). Operator text: plain English, not pack text.
+// hand (docs/new-role.md step 4). Operator text (what hh channels prints): plain English, not pack text; what is still
+// missing is a module's check line, shown on the console's page too, so it is in the language pack (B.modules.channel).
+// The owner's app runs the same functions (src/channels/manage.ts), writing the config its own way (put).
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { launchdLabels, type Config } from "../config.ts";
 import type { ServiceManager } from "../services/index.ts";
+import { B, type LangPack } from "../lang/index.ts";
 import type { CheckItem } from "../modules/api.ts";
 import { LAYOUT as layout } from "../persona/layout.ts";
 import { ownerSenders } from "../repair/instances.ts";
 import { GUARD_DIR } from "../repair/machine.ts";
+import { bridgeRecord, stopRecorded } from "../repair/restart.ts";
+import { link, type Connect } from "../../bridge/whatsapp/link.ts";
 import { bridgeSocket, bridgeStatus, type BridgeStatus } from "./bridge.ts";
 
 /** A chat app HH has a bridge for: its directory under bridge/, its module, the channel name it goes by, how its sender ids look */
@@ -45,26 +50,41 @@ const realDeps: CheckDeps = {
   ownerIds: (stateDir) => { try { return ownerSenders(GUARD_DIR, stateDir, process.getuid?.() ?? 0); } catch { return {}; } },
 };
 
+/** The sentences channelCheck says, in the language they are shown in (the module context's: the role's, or a page's) */
+export type ChannelSay = LangPack["brain"]["modules"]["channel"];
+
 /** What a role's bridged channel still lacks, most basic first; one "ok" line when nothing */
-export async function channelCheck(cfg: Pick<Config, "stateDir" | "workspace" | "channels">, name: string, app: BridgeApp, deps: CheckDeps = realDeps): Promise<CheckItem[]> {
+export async function channelCheck(cfg: Pick<Config, "stateDir" | "workspace" | "channels">, name: string, app: BridgeApp, deps: CheckDeps = realDeps, say: ChannelSay = B.modules.channel): Promise<CheckItem[]> {
   const file = bridgeFile(cfg.stateDir, name);
-  if (!existsSync(file)) return [{ status: "setup", text: `channel ${name} is not set up (no ${file}): hh channels add ${app.app}` }];
+  if (!existsSync(file)) return [{ status: "setup", text: say.notSetUp(name, file, app.app) }];
   const items: CheckItem[] = [];
-  if (statSync(file).mode & 0o077) items.push({ status: "broken", text: `${file} can be read by others and holds the login: chmod 600` });
-  if (cfg.channels[name]?.via !== "bridge") items.push({ status: "setup", text: `the role's config does not send ${name} through the bridge: set channels.${name}.via to "bridge" and restart hhd` });
+  if (statSync(file).mode & 0o077) items.push({ status: "broken", text: say.fileOpen(file) });
+  const auth = app.app === "whatsapp" ? whatsappAuth(cfg.stateDir, name) : "";
+  if (auth && existsSync(auth) && statSync(auth).mode & 0o077) items.push({ status: "broken", text: say.authOpen(auth) });
+  if (cfg.channels[name]?.via !== "bridge") items.push({ status: "setup", text: say.notVia(name) });
   const unlinked = app.app === "whatsapp" && !whatsappLinked(cfg.stateDir, name);
   const st = await deps.status(bridgeSocket(cfg.stateDir, name));
-  if (unlinked) items.push({ status: "setup", text: `WhatsApp is not linked: hh channels link whatsapp --phone <the account's number>, then hh modules install` });
-  else if (!st) items.push({ status: "broken", text: `the ${name} bridge does not answer: it is not running (hh modules install installs its job) or it is stuck (hh channels restart ${name})` });
-  else if (st.down) items.push({ status: "setup", text: `the ${name} bridge cannot connect by itself: ${st.down}${app.app === "whatsapp" ? " (link the device again)" : " (check appId and appSecret in its file)"}` });
-  else if (!st.connected) items.push({ status: "broken", text: `the ${name} bridge is running but not connected` });
+  if (unlinked) items.push({ status: "setup", text: say.unlinked });
+  else if (!st) items.push({ status: "broken", text: say.noAnswer(name) });
+  else if (st.down) items.push({ status: "setup", text: say.down(name, st.down, app.app === "whatsapp") });
+  else if (!st.connected) items.push({ status: "broken", text: say.notConnected(name) });
   const owners = ownersOf(registryOf(cfg.workspace));
   if (!owners.some(([, e]) => (e.senders ?? []).some((s) => app.sender.test(String(s).replace(/^qqbot:c2c:/i, "")))))
-    items.push({ status: "setup", text: `the owner has no sender id for ${name} in the people list (${layout.registry}): the role will not know its owner there (hh channels add ${app.app} --owner-id …)` });
-  if (!(deps.ownerIds(cfg.stateDir)[name] ?? []).length)
-    items.push({ status: "setup", text: `the machine's side has no owner sender id for ${name}: the owner's /cc is not recognised there (docs/contracts/machine.md; the machine's account writes it)` });
-  return items.length ? items : [{ status: "ok", text: `${name}: connected, ${st!.inbox} waiting in the inbox` }];
+    items.push({ status: "setup", text: say.noOwner(name, layout.registry, app.app) });
+  if (!(deps.ownerIds(cfg.stateDir)[name] ?? []).length) items.push({ status: "setup", text: say.noMachineOwner(name) });
+  return items.length ? items : [{ status: "ok", text: say.ok(name, st!.inbox) }];
 }
+
+/** How a channel change reaches the role's config: the whole file, the keys it changed; returns the backup kept beside it */
+export type ConfigPut = (file: string, raw: Record<string, unknown>, keys: string[]) => string;
+/** hh channels' own way: a copy beside it (.bak-<time>-channel, 0600), then the file written in place */
+const putByHand: ConfigPut = (file, raw) => {
+  const backup = `${file}.bak-${new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)}-channel`;
+  copyFileSync(file, backup);
+  chmodSync(backup, 0o600);
+  writeFileSync(file, `${JSON.stringify(raw, null, 2)}\n`);
+  return backup;
+};
 
 export interface AddOptions {
   name?: string; allow: string[]; groupAllow: string[]; ownerId?: string;
@@ -79,7 +99,7 @@ export interface AddOptions {
  * sender id to the people list. Returns what was done and what a person still has to do. It does not install or start
  * anything (hh modules install does), does not turn tools.sendDryRun off, and does not touch the machine's side.
  */
-export function addChannel(cfg: Pick<Config, "stateDir" | "workspace">, configFile: string, app: BridgeApp, o: AddOptions): { done: string[]; todo: string[] } {
+export function addChannel(cfg: Pick<Config, "stateDir" | "workspace">, configFile: string, app: BridgeApp, o: AddOptions, put: ConfigPut = putByHand): { done: string[]; todo: string[] } {
   const name = o.name ?? app.channel;
   const bad = [...o.allow, ...o.groupAllow, ...(o.ownerId ? [o.ownerId] : [])].find((x) => x !== "*" && !app.sender.test(x));
   if (bad !== undefined) throw new Error(`"${bad}" is not ${app.idHint} (nor *)`);
@@ -97,12 +117,9 @@ export function addChannel(cfg: Pick<Config, "stateDir" | "workspace">, configFi
   done.push(`wrote ${file} (0600): ${o.allow.length} allowed in private, ${o.groupAllow.length} in groups`);
 
   const raw = JSON.parse(readFileSync(configFile, "utf8")) as { channels?: Record<string, { via: string }>; modules?: Record<string, Record<string, unknown>> };
-  const backup = `${configFile}.bak-${new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)}-channel`;
-  copyFileSync(configFile, backup);
-  chmodSync(backup, 0o600);
   raw.channels = { ...raw.channels, [name]: { via: "bridge" } };
   raw.modules = { ...raw.modules, [app.module]: { ...raw.modules?.[app.module], enabled: true, ...(name === app.channel ? {} : { channel: name }) } };
-  writeFileSync(configFile, `${JSON.stringify(raw, null, 2)}\n`);
+  const backup = put(configFile, raw, [`channels.${name}`, `modules.${app.module}`]);
   done.push(`${configFile}: channels.${name}.via = "bridge", modules.${app.module}.enabled = true (backup ${backup})`);
 
   const todo: string[] = [];
@@ -132,6 +149,12 @@ export function addChannel(cfg: Pick<Config, "stateDir" | "workspace">, configFi
  * its login, its inbox — moves to <stateDir>/channels/removed-<time>/, with the job's file. Nothing is deleted.
  */
 export async function removeChannel(cfg: Pick<Config, "stateDir" | "launchd">, configFile: string, name: string, svc: ServiceManager): Promise<string[]> {
+  return (await takeChannel(cfg, configFile, name, svc)).done;
+}
+
+/** What removeChannel did: its lines, the folder it moved the channel's files to (moved: their names), where the login is */
+export interface Taken { done: string[]; to: string; moved: string[]; auth: string }
+export async function takeChannel(cfg: Pick<Config, "stateDir" | "launchd">, configFile: string, name: string, svc: ServiceManager, put: ConfigPut = putByHand): Promise<Taken> {
   const raw = JSON.parse(readFileSync(configFile, "utf8")) as { channels?: Record<string, { via: string }>; modules?: Record<string, Record<string, unknown>> };
   const dir = join(cfg.stateDir, "channels");
   const mine = existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith(`${name}.`)) : [];
@@ -144,12 +167,9 @@ export async function removeChannel(cfg: Pick<Config, "stateDir" | "launchd">, c
   const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
   const app = Object.values(BRIDGE_APPS).find((a) => (raw.modules?.[a.module]?.["channel"] ?? a.channel) === name);
   if (raw.channels?.[name] || (app && raw.modules?.[app.module])) {
-    const backup = `${configFile}.bak-${stamp}-channel`;
-    copyFileSync(configFile, backup);
-    chmodSync(backup, 0o600);
     delete raw.channels?.[name];
     if (app) delete raw.modules?.[app.module];
-    writeFileSync(configFile, `${JSON.stringify(raw, null, 2)}\n`);
+    const backup = put(configFile, raw, [`channels.${name}`, ...(app ? [`modules.${app.module}`] : [])]);
     done.push(`${configFile}: channels.${name}${app ? ` and modules.${app.module}` : ""} taken out (backup ${backup})`);
   }
   const to = join(dir, `removed-${stamp}`);
@@ -159,5 +179,21 @@ export async function removeChannel(cfg: Pick<Config, "stateDir" | "launchd">, c
   done.push(`moved to ${to}: ${[...mine, ...jobFiles].join(", ") || "nothing"}`);
   if (dirname(auth) !== dir && existsSync(auth)) done.push(`the login at ${auth} is outside the state directory: left where it is`);
   done.push("restart hhd: it still has the channel until then. The owner's sender id stays in the people list and on the machine's side");
-  return done;
+  return { done, to, moved: [...mine, ...jobFiles], auth };
+}
+
+/** hh channels restart: the bridge's recorded process is stopped and launchd starts it again (true); none ran (false); not to be told (null) */
+export const restartBridge = (stateDir: string, name: string): boolean | null => stopRecorded(stateDir, bridgeRecord(name));
+
+/**
+ * The role's first WhatsApp login, by pairing code (hh channels link whatsapp, and the owner's app). Refused while the
+ * channel's bridge runs: one login, one process. onCode gets the code once; settles when the phone has accepted it and
+ * the login is on disk (its directory, returned), or rejects (stop: given up on, and nothing is left behind).
+ */
+export async function pairWhatsApp(stateDir: string, channel: string, phone: string, o: { onCode(code: string): void; connect?: Connect; settleMs?: number; stop?: AbortSignal }): Promise<string> {
+  if (await bridgeStatus(bridgeSocket(stateDir, channel), 2_000)) throw new Error(`the ${channel} bridge is running and holds the login: hh channels remove ${channel} first if it should be linked anew`);
+  const auth = whatsappAuth(stateDir, channel);
+  mkdirSync(join(stateDir, "channels"), { recursive: true, mode: 0o700 });
+  await link({ auth, phone, say: o.onCode, ...(o.connect ? { connect: o.connect } : {}), ...(o.settleMs === undefined ? {} : { settleMs: o.settleMs }), ...(o.stop ? { stop: o.stop } : {}) });
+  return auth;
 }

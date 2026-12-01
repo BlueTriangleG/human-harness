@@ -28,6 +28,6 @@ export default defineModule({
     if (ready.code !== 0) return [{ status: "setup", text: ready.stderr.trim().split("\n").slice(-1)[0] ?? "" }];
     const r = await m.run("scripts/watchdog.py", ["check", "--dry-run"], { timeoutMs: 30_000 });
     if (r.code !== 0 || r.timedOut) return [{ status: "broken", text: (r.stderr.trim() || r.stdout.trim()).split("\n").slice(-3).join("\n") }];
-    return [{ status: "ok", text: r.stdout.trim() === "[]" ? "every bridged channel answers and is connected (or there is none)" : `this round would do: ${r.stdout.trim().slice(0, 200)}` }];
+    return [{ status: "ok", text: r.stdout.trim() === "[]" ? m.text("quiet") : m.text("would", { what: r.stdout.trim().slice(0, 200) }) }];
   },
 });

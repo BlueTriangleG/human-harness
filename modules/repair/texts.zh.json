@@ -9,5 +9,8 @@
   "head": "每周工具检查（自动的，只看了版本，什么都没升）：",
   "tailNew": "有新版的，问过{owner}再升。",
   "tailNone": "都不用升。",
-  "failed": "每周工具检查没跑完：{error}"
+  "failed": "每周工具检查没跑完：{error}",
+  "reflectLine": "毛病本：{line}",
+  "reflectMore": "毛病本：带这天日子的另有 {n} 条",
+  "reflectNone": "毛病本：没有带这天日子的条目"
 }

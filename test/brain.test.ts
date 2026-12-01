@@ -1,7 +1,8 @@
 // Brain 端到端（假内核）：消息送达、完全透明、唯一出口、副线、翻页、睡觉、专注续命。
 import { test } from "node:test";
-import { GatewayError } from "../src/gateway/client.ts";
+import { GatewayError, GatewayUnsure } from "../src/gateway/client.ts";
 import assert from "node:assert/strict";
+import { callTool } from "../src/kernel/fake.ts";
 import { makeBrain, flush, LAN_RULES, TEST_SOURCES, TEST_ROLE, testConfig } from "./helpers.ts";
 import { mentionsMe, asksForMe, senseCue, labelTopic } from "../src/brain.ts";
 import { renderMemory } from "../src/memory/central.ts";
@@ -90,17 +91,31 @@ test("完全透明：副线醒来看到主线的经历，不回灌自己的；�
   assert.doesNotMatch(side.injected[0]!, /副线记一笔/);                // 自己的记录不回灌
 });
 
-test("唯一出口：副线调 message 被拦下，主线可以发（模拟发送）", async () => {
+test("唯一出口：副线能调 message（走同一套发之前的检查），主线照旧可以发（模拟发送）", async () => {
   const { brain, driver, runs } = makeBrain();
   brain.wakeRegion("side-2", "试试");
   const side = driver.latest("side-2");
   await side.play({ tool: { name: "message", args: { action: "send", channel: "qqbot", target: "x", message: "hi" } } });
-  assert.match(side.denied[0] ?? "", /这头先不开口/);
+  assert.deepEqual(side.denied, []);
+  assert.ok(brain.central.since(0).some((e) => e.kind === "result" && e.text.includes("模拟发送")));
 
   brain.wakeRegion("main", "回一下");
   await driver.latest("main").play({ tool: { name: "message", args: { action: "send", channel: "qqbot", target: "x", message: "hi" } } });
   assert.equal(runs.length, 0);   // 模拟发送：不真的调 OpenClaw
-  assert.ok(brain.central.since(0).some((e) => e.kind === "result" && e.text.includes("模拟发送")));
+});
+
+test("副线发 message：通道层的英文守卫照样拦（不给副线开绕过检查的路）；副线没有 sticker", async () => {
+  const sent: unknown[] = [];
+  const gateway = { connected: true, request: async (m: string, p: Record<string, unknown>) => { if (m === "send") sent.push(p.message); return { messageId: "M1" }; } };
+  const t = makeBrain({ tools: { sendDryRun: false }, outbound: { refuseLatinLines: true } }, undefined, { gateway: gateway as never });
+  t.brain.wakeRegion("side-1", "试试");
+  const side = t.driver.latest("side-1");
+  await side.play({ tool: { name: "message", args: { channel: "whatsapp", target: "+6155500015", message: "Uploading the video now okay" } } });
+  assert.deepEqual(sent, [], "整行英文被通道层拒了");
+  await side.play({ tool: { name: "message", args: { channel: "whatsapp", target: "+6155500015", message: "视频投好了，BV1xx" } } });
+  assert.deepEqual(sent, ["视频投好了，BV1xx"]);
+  assert.ok(t.brain.central.since(0).some((e) => e.kind === "note" && e.meta?.sent === true && e.src === "side-1"), "发出的话记在副线名下");
+  assert.ok(!side.spec.tools.some((d) => d.name === "sticker"));
 });
 
 test("下意识：感官动静先到下意识（Haiku）；think_it_over 叫你好好想（主线接手，不发给任何人）", async () => {
@@ -993,6 +1008,90 @@ test("压着的话重启了也不丢：记下时算「送到了」，可叫醒�
   const resumed = t2.driver.latest("main").sent.map((x) => x.text).join("\n");
   assert.equal(resumed.split(P.RESUMED_AFTER_RESTART).length - 1, 1, "接着回压着的那句，只这一条（开这一轮的那条已经回完了）");
   assert.match(resumed, /我在给你升级/);
+});
+
+// ---- #0102：部署后的重启只在两轮之间；等久了前台先别接新的真人消息，重启后一条不丢 ----
+
+const mainTexts = (t: ReturnType<typeof makeBrain>): string => t.driver.sessions.filter((x) => x.id === "main").flatMap((x) => x.sent.map((m) => m.text)).join("\n");
+
+test("#0102: a turn whose bubbles are still going out is not between two turns (a restart then drops the end of what she said)", async () => {
+  const g = slowGateway();
+  const t = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: g.gateway });
+  t.brain.fromChannel({ channel: "whatsapp", text: "在吗", senderId: OWNER_WA });
+  await flush(); await flush();
+  await endTurn(t.driver.latest("main"), "在的\n\n你说");
+  assert.equal(g.sends.length, 0, "the bubbles are held at the gateway");
+  assert.deepEqual([t.brain.status().frontIdle, t.brain.status().frontBetween], [false, false]);
+  g.release(); await flush(); await flush(); await flush();
+  assert.equal(g.sends.length, 2);
+  assert.deepEqual([t.brain.status().frontIdle, t.brain.status().frontBetween], [true, true]);
+});
+
+test("#0102: held for a restart, no message from a person starts a turn, and every one comes back after the restart, the one merged into her turn too", async () => {
+  const t = makeBrain({}, undefined, { situation: saidSituation().situation });
+  const main = await busyWithOwner(t);                                   // 主人又来一句：记下，并进这一轮压着
+  t.brain.holdForRestart(75_000);
+  t.brain.fromChannel({ channel: "whatsapp", text: "小贝的第一句", senderId: FRIEND_WA });   // 别人的：压着
+  await endTurn(main, "好呀");
+  assert.equal(main.sent.length, 1, "her turn is over: what is held does not start another");
+  t.brain.fromChannel({ channel: "whatsapp", text: "小贝的第二句", senderId: FRIEND_WA });   // 空着时来的也压着
+  t.brain.remind("该喝水了");                                                              // 她排的提醒也记在 pending 里
+  t.clock.advance(1_000);
+  await t.brain.tick(); await flush(); await flush();
+  assert.equal(t.driver.sessions.filter((x) => x.id === "main").reduce((n, x) => n + x.sent.length, 0), 1, "nothing woke her");
+  assert.deepEqual([t.brain.status().frontIdle, t.brain.status().frontBetween], [false, true], "between two turns, with only what a restart keeps held");
+  const t2 = makeBrain({}, undefined, { db: t.db });                     // 这时候重启
+  for (let i = 0; i < 8; i++) {
+    await flush(); await flush();
+    const m = t2.driver.latest("main");
+    if (m.busy) await m.play({ say: "嗯" });
+  }
+  const resumed = mainTexts(t2);
+  for (const w of ["我在给你升级", "小贝的第一句", "小贝的第二句", "该喝水了"]) assert.match(resumed, new RegExp(w), `${w}: back after the restart`);
+  assert.equal(resumed.split(P.RESUMED_AFTER_RESTART).length - 1, 1, "the one merged into her turn (already in her memory) is woken again as one to answer after the restart");
+});
+
+test("#0102: held for a restart, what a restart would lose still goes in, and a hold that is not renewed lets go by itself", async () => {
+  const t = makeBrain({}, undefined, { situation: saidSituation().situation });
+  const main = await busyWithOwner(t);
+  t.brain.holdForRestart(75_000);
+  t.brain.restartNotice("【有新版本等着重启】");                           // 她在忙：压着，这一轮完了先给她
+  t.brain.fromChannel({ channel: "whatsapp", text: "小贝来了", senderId: FRIEND_WA });
+  assert.equal(t.brain.status().frontBetween, false, "the notice is held and a restart would lose it");
+  await endTurn(main, "好呀");
+  assert.match(main.sent.at(-1)!.text, /有新版本等着重启/, "the notice goes in first");
+  assert.doesNotMatch(mainTexts(t), /小贝来了/);
+  await endTurn(main, "好，收尾");
+  assert.deepEqual([t.brain.status().frontIdle, t.brain.status().frontBetween], [false, true]);
+  t.clock.advance(75_000); await flush(); await flush(); await flush();
+  assert.match(main.sent.at(-1)!.text, /我在给你升级/, "the hold ran out without a restart: what waited is woken, the person first");
+  await endTurn(main, "好");
+  assert.match(main.sent.at(-1)!.text, /小贝来了/);
+});
+
+test("#0102: held for a restart, a message held only by the hold does not cut into the turn she is in, and does not nag her that someone waits", async () => {
+  const t = makeBrain({}, undefined, { situation: saidSituation().situation });
+  t.brain.wakeRegion("main", "【接着做】剪片子");                          // 她在做自己的事，不是回人
+  await flush(); await flush();
+  const main = t.driver.latest("main");
+  main.busy = true;
+  t.brain.holdForRestart(75_000);
+  t.brain.fromChannel({ channel: "whatsapp", text: "小贝来了", senderId: FRIEND_WA });
+  await flush(); await flush();
+  t.clock.advance(30_000); await flush(); await flush();
+  assert.equal(main.interrupted, 0, "not cut for a message she will only get after the restart");
+  assert.equal((t.brain as unknown as { mainWaiting: unknown[] }).mainWaiting.length, 0);
+});
+
+test("#0102: held for a restart, with the same person's words merged and kept, what a restart would lose still goes in when she is free", async () => {
+  const t = makeBrain({}, undefined, { situation: saidSituation().situation });
+  const main = await busyWithOwner(t);
+  t.brain.holdForRestart(75_000);
+  await endTurn(main, "好呀");
+  assert.equal(main.sent.length, 1, "the merged words are kept for after the restart");
+  (t.brain as unknown as { wakeMainSoon: (text: string, cause: string) => void }).wakeMainSoon("【接着做】剪片子", "side");
+  await flush(); await flush();
+  assert.match(main.sent.at(-1)!.text, /剪片子/, "not held behind what is kept (it would hold off the restart for good)");
 });
 
 test("刚说完一轮、气泡还在发时压着同一个人的话：等她空下来再叫的事（帮手交回、想到的事）排在它后面（复核 11-13）", async () => {
@@ -3698,6 +3797,108 @@ test("电脑紧、长活她自己做：专注以外一轮结束就叫她接着�
   assert.equal(sent().length, m);
 });
 
+test("#0102: in focus, once a deploy waits for a restart the next turn is not called right after this one; the hold lets go by itself, and the call is not lost", async () => {
+  const t = makeBrain({}, Date.UTC(2026, 9, 29, 10, 0));
+  t.brain.addWork("now", 120, "写周报");
+  await t.brain.tick();
+  const main = t.driver.latest("main");
+  main.busy = true;                                      // the call that started focus: a turn is on
+  assert.ok(t.brain.status().focusSlot);
+  t.brain.holdFocus(75_000);
+  const n = main.sent.length;
+  await main.play({ tool: { name: "jot_down", args: { text: "拉了一下数据" } }, say: "拉好了" });   // 动手了：平时几秒内就叫回来
+  await flush();
+  for (let i = 0; i < 20; i++) { t.clock.advance(1_000); await flush(); }
+  assert.equal(main.sent.length, n, "held: not called again, so the front stays idle for the gate's next tick");
+  assert.deepEqual([t.brain.status().frontIdle, t.brain.status().focusSlot !== null], [true, true], "calm in focus");
+  t.clock.advance(60_000); await flush(); await flush();
+  assert.equal(main.sent.length, n + 1, "no restart came: the hold ran out and focus goes on");
+  assert.ok(main.sent.at(-1)!.text.startsWith(P.FOCUS_CONTINUE));
+});
+
+test("#0102: the hold never cuts into a turn that is going: it only delays the next call", async () => {
+  const t = makeBrain({}, Date.UTC(2026, 9, 29, 10, 0));
+  t.brain.addWork("now", 120, "写周报");
+  await t.brain.tick();
+  const main = t.driver.latest("main");
+  main.busy = true;
+  t.brain.holdFocus(75_000);
+  t.clock.advance(30_000); await flush();
+  assert.equal(main.interrupted, 0);
+  assert.equal(t.brain.status().frontIdle, false, "her turn is still going");
+});
+
+test("#0102: her own task outside focus is held the same way (its call comes a second after each turn)", async () => {
+  const t = makeBrain({}, undefined, { loadTight: () => true });
+  const sent = () => t.driver.latest("main").sent.map((x) => x.text);
+  const step = async (ms: number) => { t.clock.advance(ms); await flush(); await flush(); };
+  t.brain.wakeRegion("main", "开始");
+  await t.driver.latest("main").play({ tool: { name: "on_it", args: { topic: "剪祥子", about: "半小时" } } });
+  await step(1_000);
+  assert.ok(sent().at(-1)!.includes(P.mainTaskContinue("剪祥子", false, false)));
+  t.brain.holdFocus(75_000);
+  await t.driver.latest("main").play({ tool: { name: "set_bar", args: { bar: "能播" } } });
+  const n = sent().length;
+  await step(20_000);
+  assert.equal(sent().length, n, "held");
+  assert.equal(t.brain.status().frontIdle, true);
+  await step(60_000);
+  assert.ok(sent().length > n, "the hold ran out: the task goes on");
+});
+
+test("#0102: restartNotice says whether it went in: not while a page is turned or she is asleep (the gate tries again), yes otherwise", async () => {
+  const t = makeBrain();
+  assert.equal(t.brain.restartNotice("【有新版本等着重启】"), true);
+  const asleep = makeBrain();
+  (asleep.brain as unknown as { alertness: string }).alertness = "asleep";
+  assert.equal(asleep.brain.restartNotice("x"), false);
+});
+
+import { RestartGate } from "../src/repair/restart.ts";
+import { loadRules } from "../src/repair/rules.ts";
+import { writeDeployed } from "../src/repair/log.ts";
+
+/** A deploy waits while a real Brain is in focus, turn after turn; the gate ticks every 30 s of her clock, as hhd does */
+interface FocusDeployRun { restarted: number | null; busyThen: boolean | null; told: string[] }
+async function runFocusDeploy(withHold: boolean): Promise<FocusDeployRun> {
+  const out: FocusDeployRun = { restarted: null, busyThen: null, told: [] };
+  const t = makeBrain({}, Date.UTC(2026, 9, 29, 10, 0));
+  t.brain.addWork("now", 120, "写周报");
+  await t.brain.tick();
+  const main = t.driver.latest("main");
+  const st = tmpDir("hh-focus-restart-");
+  writeDeployed(st, { commit: "abcdef0123456789", prev: "W", t: "t", by: "test" });
+  writeFileSync(join(st, "repair", "restart-request.json"), JSON.stringify({ commit: "abcdef0123456789", t: new Date(t.clock.now()).toISOString() }));
+  const rules = loadRules(join(import.meta.dirname, ".."));
+  const gate = new RestartGate({
+    stateDir: st, rules, tz: "UTC", now: () => t.clock.now(),
+    nudge: (text) => { out.told.push(text); return t.brain.restartNotice(text); },
+    ...(withHold ? { holdFocus: (ms: number) => t.brain.holdFocus(ms) } : {}),
+  });
+  let seen = 0;
+  const callOn = (): void => { if (main.sent.length > seen) { seen = main.sent.length; main.busy = true; } };   // a call from her system: a turn is on
+  callOn();
+  for (let i = 0; i < 40 && out.restarted === null; i++) {
+    if (main.busy) { await main.play({ tool: { name: "jot_down", args: { text: `做了第 ${i} 件` } }, say: "做好了" }); await flush(); }
+    t.clock.advance(1_000); await flush(); await flush();   // focus calls the next turn a second after this one
+    callOn();
+    t.clock.advance(29_000); await flush(); await flush();
+    callOn();
+    if (gate.tick(() => t.brain.status()) === "restart") { out.restarted = i; out.busyThen = main.busy; }
+  }
+  return out;
+}
+
+test("#0102 top to bottom: a real Brain in focus, a deploy waiting — with the hold the gate restarts in the first gap after a turn, never in the middle of one; without it focus never leaves a gap and only the notice goes out", async () => {
+  const withHold = await runFocusDeploy(true);
+  assert.ok(withHold.restarted !== null && withHold.restarted <= 2, `restarted at tick ${withHold.restarted}`);
+  assert.equal(withHold.busyThen, false, "her turn was over");
+  const without = await runFocusDeploy(false);
+  assert.equal(without.restarted, null, "the hole this closes: 20 minutes of focus and the deploy still waits");
+  assert.equal(without.told.length, 1, "but she is told once, in focus too");
+  assert.match(without.told[0]!, /abcdef0/);
+});
+
 test("复核 M8：启动时清掉没人在做的旧认领（比如已经没有的 side-3）", async () => {
   const db = openDb(":memory:");
   db.prepare("INSERT INTO claims (topic, owner, since) VALUES (?, ?, ?)").run("剪祥子", "side-3", 1);
@@ -4689,9 +4890,19 @@ test("挂了没翻（ada 11-04：做过类似的先翻笔记）：开始做时�
   assert.equal((await run({ shadow: true })).length, 0, "只算不挂的不算给她看过");
 });
 
+import type { Db } from "../src/store/db.ts";
+import { setParam } from "../src/learning/params.ts";
+
+/** mid-work's old pace (5 minutes / 8 tools, before 11-25): the tests below pin what mid-work does, not when */
+const oldCadence = (db: Db): void => {
+  setParam(db, "midwork.everyMin", 5, { why: "old pace", by: "test", now: 0 });
+  setParam(db, "midwork.everyTools", 8, { why: "old pace", by: "test", now: 0 });
+};
+
 test("干活时联想：手上这一步没变（碰的还是那几个文件），光多说了一句不再联想（sess-4c 11-04：一天 243 次把上限用完）", async () => {
   const f = fakeLearning();
   const t = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: f.learning });
+  oldCadence(t.db);   // these pin the mid-work logic at its old pace (5 min, 8 tools); the new pace has its own test
   t.brain.wakeRegion("main", "开始");
   const main = t.driver.latest("main");
   await main.play({ tool: { name: "Read", args: { file_path: "/home/role/w/kaichou/mouth-v3.png" } } });
@@ -4714,6 +4925,7 @@ test("干活时联想：手上这一步没变（碰的还是那几个文件）�
 test("干活时联想：她刚说的话带换行也整句去掉，光多说一句不再联想（review 7991c68）", async () => {
   const f = fakeLearning();
   const t = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: f.learning });
+  oldCadence(t.db);   // these pin the mid-work logic at its old pace (5 min, 8 tools); the new pace has its own test
   t.brain.wakeRegion("main", "开始");
   const main = t.driver.latest("main");
   await main.play({ tool: { name: "Read", args: { file_path: "/home/role/w/kaichou/mouth-v3.png" } } });
@@ -4731,6 +4943,7 @@ test("干活时联想：她刚说的话带换行也整句去掉，光多说一�
 test("干活时联想：算好以后她停了一阵没用工具就不贴（过时了）；额度到把关线不联想（review f5abb18）", async () => {
   const f = fakeLearning();
   const t = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: f.learning });
+  oldCadence(t.db);   // these pin the mid-work logic at its old pace (5 min, 8 tools); the new pace has its own test
   t.brain.wakeRegion("main", "开始");
   const main = t.driver.latest("main");
   await main.play({ tool: { name: "Read", args: { file_path: "/home/role/w/kaichou/mouth-v3.png" } } });
@@ -4745,6 +4958,7 @@ test("干活时联想：算好以后她停了一阵没用工具就不贴（过�
 
   const g = fakeLearning();
   const t2 = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: g.learning });
+  oldCadence(t2.db);   // these pin the mid-work logic at its old pace (5 min, 8 tools); the new pace has its own test
   kvSet(t2.db, "quota", JSON.stringify({ sevenDay: { used: 98, resetsAt: null, level: 3 } }));
   t2.brain.wakeRegion("main", "开始");
   const main2 = t2.driver.latest("main");
@@ -4835,6 +5049,118 @@ test("交给 ada 之前（ada 11-03：重要的立马贴）：发图、长稿碰
   assert.equal(sent(), before + 2);
 });
 
+test("交给 ada 之前拦下的那条（#0089）：同一轮并行发的后一条短话也先不发，那条原样补发了再发，顺序不乱；被压住的原样再发不再压；过了 graceMin 解除", async () => {
+  const f = fakeLearning();
+  let release!: () => void;
+  const slow = new Promise<void>((r) => { release = r; });   // 联想慢：先不放
+  const real = f.learning.notes.associate.bind(f.learning.notes);
+  (f.learning.notes as unknown as { associate: typeof real }).associate = async (topic, o) => {
+    const out = await real(topic, o);
+    if (o.binding !== "handover") return out;
+    await slow;
+    return { ...out, pages: [{ id: "0001", p: 0.9, strong: true }], confirm: () => ({ ...out, text: "想起来的笔记：小样先自己逐帧看" }) };
+  };
+  (f.learning as unknown as { shelf: () => unknown }).shelf = () => ({ pages: [{ ids: ["0001"], lessons: [{ strength: 4, send: true }] }], books: [], problems: [] });
+  const t = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: f.learning });
+  t.brain.wakeRegion("main", "开始");
+  const main = t.driver.latest("main");
+  const message = main.spec.tools.find((d) => d.name === "message")!;
+  const call = (args: Record<string, unknown>) => callTool(message, { channel: "whatsapp", target: "ada", ...args });
+  const sent = () => t.brain.central.since(0).filter((e) => e.kind === "note" && e.meta?.sent === true).map((e) => e.text);
+  const mp4 = "/home/role/w/3d/preview.mp4";
+
+  // 同一轮并行：先带 mp4，再一句短话
+  const first = call({ media: mp4 });
+  const second = call({ message: "3D 小样，转头那下看看" });
+  await flush();
+  assert.equal(sent().length, 0, "前一条还在核：后一条等它");
+  release();
+  const [r1, r2] = await Promise.all([first, second]);
+  assert.ok(r1.text.startsWith(P.HANDOVER_CHECK), "mp4 被拦下");
+  assert.equal(r2.text, P.heldBehind("ada"), "短话也先不发");
+  assert.equal(sent().length, 0);
+
+  // 原样补发 mp4，再原样发短话：照这个顺序出去
+  await call({ media: mp4 });
+  await call({ message: "3D 小样，转头那下看看" });
+  assert.equal(sent().length, 2);
+  assert.match(sent()[0]!, /preview\.mp4/);
+  assert.match(sent()[1]!, /转头那下/);
+
+  // 又拦下一条；被压住的那条原样再发（那条还没补）：不再被同一规则压
+  t.clock.advance(11 * 60_000);
+  assert.ok((await call({ media: "/home/role/w/3d/preview-v2.mp4" })).text.startsWith(P.HANDOVER_CHECK));
+  assert.equal((await call({ message: "第二版" })).text, P.heldBehind("ada"));
+  await call({ message: "第二版" });
+  assert.equal(sent().length, 3, "被压住的原样再发：照发");
+
+  // 过了 graceMin 还没补发：解除，别的照发
+  assert.equal((await call({ message: "另一句" })).text, P.heldBehind("ada"));
+  t.clock.advance(11 * 60_000);
+  await call({ message: "再一句" });
+  assert.equal(sent().length, 4, "过了 graceMin：解除");
+});
+
+test("交给 ada 之前（#0089 审）：前一条的检查卡住不返回，后一条最多等 30 秒就自己判", async () => {
+  const f = fakeLearning();
+  const real = f.learning.notes.associate.bind(f.learning.notes);
+  (f.learning.notes as unknown as { associate: typeof real }).associate = async (topic, o) => {
+    if (o.binding === "handover") return new Promise(() => {});   // 永不返回
+    return real(topic, o);
+  };
+  (f.learning as unknown as { shelf: () => unknown }).shelf = () => ({ pages: [{ ids: ["0001"], lessons: [{ strength: 4, send: true }] }], books: [], problems: [] });
+  const t = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: f.learning });
+  t.brain.wakeRegion("main", "开始");
+  const message = t.driver.latest("main").spec.tools.find((d) => d.name === "message")!;
+  const call = (args: Record<string, unknown>) => callTool(message, { channel: "whatsapp", target: "ada", ...args });
+  const sent = () => t.brain.central.since(0).filter((e) => e.kind === "note" && e.meta?.sent === true).map((e) => e.text);
+
+  void call({ media: "/home/role/w/3d/preview.mp4" });
+  const second = call({ message: "3D 小样，转头那下看看" });
+  await flush();
+  t.clock.advance(29_000);
+  await flush();
+  assert.equal(sent().length, 0, "30 秒内：还等着");
+  t.clock.advance(1_000);
+  await second;
+  assert.equal(sent().length, 1, "到 30 秒：不等了，自己判，短话照发");
+  assert.match(sent()[0]!, /转头那下/);
+});
+
+test("交给 ada 之前（#0089 审）：拦下的 mp4 改了说明再发算补发，之后被压住的那条照发", async () => {
+  const f = fakeLearning();
+  let release!: () => void;
+  const slow = new Promise<void>((r) => { release = r; });
+  const real = f.learning.notes.associate.bind(f.learning.notes);
+  (f.learning.notes as unknown as { associate: typeof real }).associate = async (topic, o) => {
+    const out = await real(topic, o);
+    if (o.binding !== "handover") return out;
+    await slow;
+    return { ...out, pages: [{ id: "0001", p: 0.9, strong: true }], confirm: () => ({ ...out, text: "想起来的笔记：小样先自己逐帧看" }) };
+  };
+  (f.learning as unknown as { shelf: () => unknown }).shelf = () => ({ pages: [{ ids: ["0001"], lessons: [{ strength: 4, send: true }] }], books: [], problems: [] });
+  const t = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: f.learning });
+  t.brain.wakeRegion("main", "开始");
+  const message = t.driver.latest("main").spec.tools.find((d) => d.name === "message")!;
+  const call = (args: Record<string, unknown>) => callTool(message, { channel: "whatsapp", target: "ada", ...args });
+  const sent = () => t.brain.central.since(0).filter((e) => e.kind === "note" && e.meta?.sent === true).map((e) => e.text);
+  const mp4 = "/home/role/w/3d/preview.mp4";
+
+  const first = call({ media: mp4, message: "小样" });
+  const second = call({ message: "转头那下看看" });
+  release();
+  const [r1, r2] = await Promise.all([first, second]);
+  assert.ok(r1.text.startsWith(P.HANDOVER_CHECK));
+  assert.equal(r2.text, P.heldBehind("ada"));
+  const r3 = await call({ media: mp4, message: "小样（逐帧看过一遍）" });   // 不带「核过了」：这一轮没查证，会被 #0117 那道拦
+  assert.notEqual(r3.text, P.heldBehind("ada"), "同一个附件、字改了：算补发");
+  assert.equal(sent().length, 1);
+  await call({ message: "转头那下看看" });
+  assert.equal(sent().length, 2, "被压住的那条照发");
+  assert.match(sent()[0]!, /逐帧看过/);
+  assert.match(sent()[1]!, /转头那下/);
+});
+
 test("交之前对一遍（ada 11-03）：说做完时拿这件事、标准、刚碰过的东西联想，对得上的贴给她，回头看的会话也照着核；卡住了不贴", async () => {
   const f = fakeLearning();
   const t = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: f.learning });
@@ -4870,6 +5196,7 @@ test("干活时联想（ada 11-03）：手上有事、碰了文件，隔一阵�
     return { ...out, confirm: () => { confirmed += 1; return { ...out, text: `${NOTE}（确认过）` }; } };
   };
   const t = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: f.learning });
+  oldCadence(t.db);   // these pin the mid-work logic at its old pace (5 min, 8 tools); the new pace has its own test
   t.brain.wakeRegion("main", "开始");
   const main = t.driver.latest("main");
   await main.play({ tool: { name: "on_it", args: { topic: "汗流浃背封面", about: "3分钟" } } });
@@ -4906,6 +5233,7 @@ test("干活时联想（ada 11-03）：手上有事、碰了文件，隔一阵�
     return out;
   };
   const t3 = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: h.learning });
+  oldCadence(t3.db);   // these pin the mid-work logic at its old pace (5 min, 8 tools); the new pace has its own test
   t3.brain.wakeRegion("main", "开始");
   const main3 = t3.driver.latest("main");
   await main3.play({ tool: { name: "Read", args: { file_path: "/home/role/w/kaichou/mouth-v3.png" } } });
@@ -4922,6 +5250,7 @@ test("干活时联想（ada 11-03）：手上有事、碰了文件，隔一阵�
   // 没在碰东西（只发消息）：不联想
   const g = fakeLearning();
   const t2 = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: g.learning });
+  oldCadence(t2.db);   // these pin the mid-work logic at its old pace (5 min, 8 tools); the new pace has its own test
   t2.brain.wakeRegion("main", "开始");
   const main2 = t2.driver.latest("main");
   await main2.play({ tool: { name: "on_it", args: { topic: "陪聊", about: "3分钟" } } });
@@ -8753,4 +9082,557 @@ test("brain: a role with no channel — a tell's reply goes back to whoever told
   const woke = t.driver.latest("main").sent.map((m) => m.text).join("\n");
   assert.ok(woke.includes("现在也没接任何通道"), woke.slice(-300));
   assert.ok(!woke.includes("要告诉谁就用 message 发给谁"));
+});
+
+test("the Claude login lost: two main turns running fail on it; the owner is told once, by HH, also across a restart; messages are kept, not woken; a one-off call tries it every five minutes, and once it works what was kept comes in a fresh session, its first wake saying how long it was gone", async () => {
+  const calls: Array<{ method: string; params: unknown }> = [];
+  const gateway = { connected: true, request: async (method: string, params: unknown) => { calls.push({ method, params }); return { ok: true }; } };
+  const t = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: gateway as never });
+  t.driver.answerAsk(() => new Error("ask failed: api_error:authentication_failed"));
+  const say = async (text: string) => { await handle(t.brain, { cmd: "tell", from: "阿青", text, here: true }); await flush(); };
+  const auth = async (b = t.brain) => ((await handle(b, { cmd: "status" })) as { claudeAuth: Record<string, unknown> }).claudeAuth;
+  const told = () => calls.filter((c) => c.method === "send");
+  await say("在吗");
+  await t.driver.latest("main").play({ fail: "api_error:authentication_failed" }); await flush(); await flush();
+  assert.deepEqual(await auth(), { failing: false }, "one failed turn is not yet a lost login");
+  await say("还在吗");
+  await t.driver.latest("main").play({ fail: "api_error:authentication_failed" }); await flush(); await flush();
+  assert.equal(told().length, 1, JSON.stringify(calls));
+  assert.match(JSON.stringify(told()[0]!.params), /HH 提示[^"]*（authentication_failed）/);
+  assert.deepEqual(await auth(), { failing: true, since: Date.UTC(2026, 9, 29, 3, 0), turns: 2, held: 2, told: true }, "the two messages whose turns failed are kept");
+  const again = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: gateway as never, db: t.db });
+  assert.equal((await auth(again.brain)).failing, true, "a restart remembers it");
+  assert.equal(told().length, 1, "and does not tell the owner again");
+  const sent = t.driver.latest("main").sent.length;
+  await say("第三句");
+  assert.equal(t.driver.latest("main").sent.length, sent, "no turn is started while it is lost");
+  assert.equal((await auth()).held, 3);
+  assert.equal(((await handle(t.brain, { cmd: "status" })) as { frontIdle: boolean }).frontIdle, false, "what is kept holds off a calm restart (a deploy) that would drop it");
+  const b = t.brain as unknown as { onStuckFailed(to: unknown, error: string, kind: string): void; personWakes: Map<string, { opts: { replyTo: unknown } }> };
+  b.onStuckFailed([...b.personWakes.values()][0]!.opts.replyTo, "api_error:authentication_failed", "login");
+  assert.equal((await auth()).held, 4, "a turn failing once it is lost: what it was answering is kept too");
+  t.clock.advance(5 * 60_000); await flush(); await flush();
+  assert.equal(t.driver.asks.length, 1, "tried after five minutes");
+  assert.equal((await auth()).failing, true, "still turned down");
+  t.driver.answerAsk(() => new Error("ask failed: api_error:rate_limit"));   // the login is taken; the limit is another matter
+  const sessions = t.driver.sessions.length;
+  t.clock.advance(5 * 60_000); await flush(); await flush(); await flush();
+  assert.deepEqual(await auth(), { failing: false });
+  assert.ok(t.driver.sessions.length > sessions, "the session that kept failing was closed: the next turn opens a fresh one");
+  const first = t.driver.latest("main").sent[0]!.text;
+  assert.ok(first.includes(B.brain.loginBackNote("03:00", "03:10", 10, 4, 0)), first);
+  assert.match(first, /还在吗|在吗/, "what was kept comes, beginning with the messages whose turns failed");
+  assert.equal(told().length, 1, "told once");
+});
+
+test("stuck on an error that is not the login's: three main turns running on the same one (a refused turn does not count) are said once to the owner, and the status says which", async () => {
+  const calls: Array<{ method: string; params: unknown }> = [];
+  const gateway = { connected: true, request: async (method: string, params: unknown) => { calls.push({ method, params }); return { ok: true }; } };
+  const t = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: gateway as never });
+  t.driver.answerAsk(() => new Error("ask failed: api_error:invalid_request"));
+  const turn = async (play: Parameters<ReturnType<typeof t.driver.latest>["play"]>[0]) => {
+    await handle(t.brain, { cmd: "tell", from: "阿青", text: "在吗", here: true }); await flush();
+    await t.driver.latest("main").play(play); await flush(); await flush();
+  };
+  const thinking = async () => ((await handle(t.brain, { cmd: "status" })) as { thinking: Record<string, unknown>; claudeAuth: Record<string, unknown> });
+  await turn({ fail: "api_error:invalid_request" });
+  await turn({ refused: "cyber" });   // the safety classifier's: another matter, and it breaks the run
+  await turn({ fail: "api_error:invalid_request" });
+  await turn({ fail: "api_error:invalid_request" });
+  assert.deepEqual((await thinking()).thinking, { failing: false }, "two running are not yet stuck");
+  await turn({ fail: "api_error:invalid_request" });
+  const s = await thinking();
+  assert.equal(s.thinking.failing, true);
+  assert.deepEqual([s.thinking.kind, s.thinking.code, s.thinking.turns], ["error", "invalid_request", 3]);
+  assert.deepEqual(s.claudeAuth, { failing: false }, "not the login");
+  const told = calls.filter((c) => c.method === "send");
+  assert.equal(told.length, 1);
+  assert.match(JSON.stringify(told[0]!.params), /每一轮都想不成[^"]*（invalid_request）/);
+});
+
+test("stuck: what main's turns carry is turned down while a plain call goes through — first a fresh session (she reads why, what they answered follows), then, the same again, stuck: told once, a kept wake tried every half hour; failing turns never pile up with nothing stuck", async () => {
+  const calls: Array<{ method: string; params: unknown }> = [];
+  const gateway = { connected: true, request: async (method: string, params: unknown) => { calls.push({ method, params }); return { ok: true }; } };
+  const t = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: gateway as never });
+  t.driver.answerAsk(() => "OK");
+  let failed = 0, works = false;
+  const played = new Map<object, number>();
+  // every main turn that is waiting is played: failing on the page it carries, or going through once that is gone
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) {
+      await flush();
+      const m = t.driver.latest("main");
+      if (m.sent.length <= (played.get(m) ?? 0)) return;
+      played.set(m, m.sent.length);
+      if (works) await m.play({ say: "" }); else { failed += 1; await m.play({ fail: "api_error:invalid_request" }); }
+      await flush(); await flush();
+    }
+  };
+  const thinking = async () => ((await handle(t.brain, { cmd: "status" })) as { thinking: Record<string, unknown> }).thinking;
+  const told = () => calls.filter((c) => c.method === "send").map((c) => JSON.stringify(c.params));
+  for (const text of ["在吗", "还在吗", "第三句"]) { await handle(t.brain, { cmd: "tell", from: "阿青", text, here: true }); await settle(); }
+  assert.ok(t.logs.some((l) => l.msg === "main turns fail on what they carry: a fresh session for her page"), "three running, a plain call through: a fresh session");
+  assert.equal(told().length, 0, "not stuck yet, nobody told");
+  const mains = t.driver.sessions.filter((x) => x.id === "main");
+  assert.ok(mains.length >= 2, "main's session was changed");
+  assert.match(JSON.stringify(mains[1]!.sent), /换了一个新的会话/, "the fresh session's first turn says why");
+  // what came back after the fresh session failed once more; two more messages, two more failing: three running again
+  for (const text of ["第四句", "第五句"]) { await handle(t.brain, { cmd: "tell", from: "阿青", text, here: true }); await settle(); }
+  assert.ok(failed >= 6 && (await thinking()).failing === true, `the same again after it: stuck (${failed} failed)`);
+  assert.deepEqual([(await thinking()).page, (await thinking()).code], [true, "invalid_request"]);
+  assert.equal(told().length, 1);
+  assert.match(told()[0]!, /换过一个新的会话，还是不行/);
+  const stuckAt = failed;
+  for (let h = 0; h < 4; h++) { t.clock.advance(30 * 60_000); await settle(); }
+  assert.ok(failed <= stuckAt + 4, `stuck, one kept wake tried every half hour: ${failed - stuckAt} more in two hours`);
+  assert.equal((await thinking()).failing, true, "still stuck, never silently not");
+  assert.equal(told().length, 1, "told once");
+  works = true;
+  t.clock.advance(30 * 60_000); await settle();
+  assert.equal((await thinking()).failing, false, "a tried wake went through: back");
+  assert.ok(t.logs.some((l) => l.msg === "thinking back" && (l as { page?: boolean }).page === true));
+});
+
+test("stuck: one state for the login and the rest — the login back but the model wrong, the owner is told of the new thing once more, and the status says which", async () => {
+  const calls: Array<{ method: string; params: unknown }> = [];
+  const gateway = { connected: true, request: async (method: string, params: unknown) => { calls.push({ method, params }); return { ok: true }; } };
+  const t = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: gateway as never });
+  t.driver.answerAsk(() => new Error("ask failed: api_error:authentication_failed"));
+  for (const text of ["在吗", "还在吗"]) {
+    await handle(t.brain, { cmd: "tell", from: "阿青", text, here: true }); await flush();
+    await t.driver.latest("main").play({ fail: "api_error:authentication_failed" }); await flush(); await flush();
+  }
+  const told = () => calls.filter((c) => c.method === "send").map((c) => JSON.stringify(c.params));
+  assert.equal(told().length, 1);
+  t.driver.answerAsk(() => new Error("ask failed: api_error:invalid_request"));
+  t.clock.advance(5 * 60_000); await flush(); await flush(); await flush();
+  const s = ((await handle(t.brain, { cmd: "status" })) as { thinking: Record<string, unknown>; claudeAuth: Record<string, unknown> });
+  assert.deepEqual([s.thinking.kind, s.thinking.code, s.claudeAuth.failing], ["error", "invalid_request", false]);
+  assert.equal(told().length, 2);
+  assert.match(told()[1]!, /每一轮都想不成[^"]*（invalid_request）/);
+  t.clock.advance(5 * 60_000); await flush(); await flush(); await flush();
+  assert.equal(told().length, 2, "the same thing is not told again");
+});
+
+test("the Claude login lost and the owner not reached (#0096): HH says it again at each five-minute try of the login until it gets through, then not again", async () => {
+  let down = true;
+  const sends: unknown[] = [];
+  const gateway = { connected: true, request: async (method: string, params: unknown) => {
+    if (method === "send") { sends.push(params); if (down) throw new GatewayError("UNAVAILABLE", "bridge down"); }
+    return { ok: true };
+  } };
+  const t = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: gateway as never });
+  t.driver.answerAsk(() => new Error("ask failed: api_error:authentication_failed"));
+  const say = async (text: string) => { await handle(t.brain, { cmd: "tell", from: "阿青", text, here: true }); await flush(); };
+  const auth = async () => ((await handle(t.brain, { cmd: "status" })) as { claudeAuth: Record<string, unknown> }).claudeAuth;
+  const fiveMinutes = async () => { t.clock.advance(5 * 60_000); await flush(); await flush(); await flush(); };
+  await say("在吗");
+  await t.driver.latest("main").play({ fail: "api_error:authentication_failed" }); await flush(); await flush();
+  await say("还在吗");
+  await t.driver.latest("main").play({ fail: "api_error:authentication_failed" }); await flush(); await flush();
+  assert.equal((await auth()).failing, true);
+  assert.ok(sends.length >= 1, "it tried to say so");
+  assert.equal((await auth()).told, false, "no channel took it: not told");
+  let tried = sends.length;
+  await fiveMinutes();
+  assert.equal((await auth()).failing, true, "the login's try still turned down");
+  assert.ok(sends.length > tried, "said again with the login's next try");
+  assert.equal((await auth()).told, false);
+  down = false;
+  tried = sends.length;
+  await fiveMinutes();
+  assert.equal(sends.length, tried + 1, "once a channel takes it, it is said once");
+  assert.match(JSON.stringify(sends.at(-1)), /HH 提示[^"]*（authentication_failed）/);
+  assert.equal((await auth()).told, true);
+  await fiveMinutes();
+  assert.equal(sends.length, tried + 1, "and not again while the same loss lasts");
+});
+
+test("the Claude login lost, said on a send that may have arrived (#0096): counted as told, not said again at the next try", async () => {
+  const sends: unknown[] = [];
+  const gateway = { connected: true, request: async (method: string, params: unknown) => {
+    if (method === "send") { sends.push(params); throw new GatewayUnsure("connection dropped", "dropped"); }
+    return { ok: true };
+  } };
+  const t = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: gateway as never });
+  t.driver.answerAsk(() => new Error("ask failed: api_error:authentication_failed"));
+  const say = async (text: string) => { await handle(t.brain, { cmd: "tell", from: "阿青", text, here: true }); await flush(); };
+  const auth = async () => ((await handle(t.brain, { cmd: "status" })) as { claudeAuth: Record<string, unknown> }).claudeAuth;
+  await say("在吗");
+  await t.driver.latest("main").play({ fail: "api_error:authentication_failed" }); await flush(); await flush();
+  await say("还在吗");
+  await t.driver.latest("main").play({ fail: "api_error:authentication_failed" }); await flush(); await flush();
+  assert.equal(sends.length, 1);
+  assert.equal((await auth()).told, true, "it may have arrived");
+  t.clock.advance(5 * 60_000); await flush(); await flush(); await flush();
+  assert.equal(sends.length, 1, "so it is not said twice");
+});
+
+test("the Claude login lost, back, and lost again (#0096): the owner is told of each loss once", async () => {
+  const calls: Array<{ method: string; params: unknown }> = [];
+  const gateway = { connected: true, request: async (method: string, params: unknown) => { calls.push({ method, params }); return { ok: true }; } };
+  const t = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: gateway as never });
+  t.driver.answerAsk(() => new Error("ask failed: api_error:authentication_failed"));
+  const say = async (text: string) => { await handle(t.brain, { cmd: "tell", from: "阿青", text, here: true }); await flush(); };
+  const auth = async () => ((await handle(t.brain, { cmd: "status" })) as { claudeAuth: Record<string, unknown> }).claudeAuth;
+  const toldOwner = () => calls.filter((c) => c.method === "send" && /HH 提示/.test(JSON.stringify(c.params)));
+  const failTwice = async (a: string, b: string) => {
+    await say(a);
+    await t.driver.latest("main").play({ fail: "api_error:authentication_failed" }); await flush(); await flush();
+    await say(b);
+    await t.driver.latest("main").play({ fail: "api_error:authentication_failed" }); await flush(); await flush();
+  };
+  await failTwice("在吗", "还在吗");
+  assert.equal(toldOwner().length, 1);
+  t.driver.answerAsk(() => "OK");
+  t.clock.advance(5 * 60_000); await flush(); await flush(); await flush();
+  assert.deepEqual(await auth(), { failing: false }, "back");
+  await t.driver.latest("main").play({ say: "在的" }); await flush(); await flush();
+  t.driver.answerAsk(() => new Error("ask failed: api_error:authentication_failed"));
+  await failTwice("又掉了吗", "喂");
+  assert.equal((await auth()).failing, true, "lost again");
+  assert.equal(toldOwner().length, 2, "this loss is said too, once");
+});
+
+// ---------- #0095：短话也能拦（拦词），最终回复也接上 ----------
+
+/** 书架上一条强的、标了「提醒：发之前」、拦词「花完了」的教训；发之前那次联想对上了就拦，贴「钱的数先去后台核」 */
+function blockLearning() {
+  const f = fakeLearning();
+  const real = f.learning.notes.associate.bind(f.learning.notes);
+  (f.learning.notes as unknown as { associate: typeof real }).associate = async (topic, o) => {
+    const out = await real(topic, o);
+    if (o.binding !== "handover") return out;
+    return { ...out, pages: [{ id: "0001", p: 0.9, strong: true }], confirm: () => ({ ...out, text: "想起来的笔记：钱的数先去后台核" }) };
+  };
+  (f.learning as unknown as { shelf: () => unknown }).shelf = () => ({ pages: [{ ids: ["0001"], lessons: [{ strength: 5, send: true, block: ["花完了"] }] }], books: [], problems: [] });
+  const t = makeBrain({ learning: { enabled: true, inject: true } }, undefined, { learning: f.learning });
+  const asked = () => f.calls.filter((c) => c.o.binding === "handover");
+  const sent = () => t.brain.central.since(0).filter((e) => e.kind === "note" && e.meta?.sent === true).map((e) => e.text);
+  return { t, asked, sent };
+}
+
+test("交给 ada 之前（#0095）：短话里有强的、发之前的教训的拦词，也拿去联想、对上了就拦；没有拦词的短话照旧不问；不是 ada 不问", async () => {
+  const { t, asked, sent } = blockLearning();
+  t.brain.wakeRegion("main", "开始");
+  const main = t.driver.latest("main");
+  const send = (args: Record<string, unknown>, target = "ada") => main.play({ tool: { name: "message", args: { channel: "whatsapp", target, ...args } } });
+
+  await send({ message: "在呢" });
+  assert.equal(sent().length, 1);
+  assert.equal(asked().length, 0, "没有拦词的短话：照旧不问");
+
+  await send({ message: "推广的钱差不多花完了" });
+  assert.equal(sent().length, 1, "有拦词：问了、对上了，先不发");
+  assert.equal(asked().length, 1);
+  assert.match(asked()[0]!.topic, /推广的钱差不多花完了/);
+  assert.equal(lastResult(t), `${P.HANDOVER_CHECK}\n想起来的笔记：钱的数先去后台核`);
+  await send({ message: "推广的钱差不多花完了" });
+  assert.equal(sent().length, 2, "graceMin 里原样再发：照发");
+  assert.equal(asked().length, 1);
+
+  t.clock.advance(11 * 60_000);
+  await send({ message: "推广的钱差不多花完了" }, "小贝");
+  assert.equal(sent().length, 3, "不是 ada：不问");
+  assert.equal(asked().length, 1);
+});
+
+/** ada 发来一句，main 被叫醒 */
+async function fromAda(t: ReturnType<typeof makeBrain>, text: string): Promise<ReturnType<ReturnType<typeof makeBrain>["driver"]["latest"]>> {
+  t.brain.fromChannel({ channel: "whatsapp", senderId: "+6155500010", text });
+  await flush(); await flush();
+  return t.driver.latest("main");
+}
+
+test("最终回复（#0095）：没有拦词的照旧马上发；有拦词的整段先不发、叫醒她，她改过的发出去，原话不发、改过的不再拦", async () => {
+  const { t, asked, sent } = blockLearning();
+  const main = await fromAda(t, "推广怎么样了");
+  await main.play({ say: "我去看看" });
+  await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 ada）我去看看"], "没有拦词：照旧马上发");
+  assert.equal(asked().length, 0);
+
+  await fromAda(t, "钱呢");
+  const n = main.sent.length;
+  await main.play({ say: "现在 1404 播放\n\n推广的钱差不多花完了" });
+  await flush(); await flush(); await flush();
+  assert.equal(sent().length, 1, "有拦词、对上了：整段先不发");
+  assert.equal(asked().length, 1);
+  assert.match(asked()[0]!.topic, /1404 播放[\s\S]*花完了/, "整段拿去联想");
+  assert.ok(t.brain.central.since(0).some((e) => e.kind === "note" && e.meta?.finalHeld === true && /花完了/.test(e.text)), "她的记忆里记着这段先没发");
+  assert.equal(main.sent.length, n + 1, "叫醒她一次");
+  assert.equal(main.sent.at(-1)!.text.split("\n")[0], P.finalReplyHeld("ada", 90, "现在 1404 播放\n\n推广的钱差不多花完了", "想起来的笔记：钱的数先去后台核").split("\n")[0]);
+  assert.match(main.sent.at(-1)!.text, /钱的数先去后台核/);
+
+  await main.play({ say: "刚才说推广的钱花完了是猜的，核过了：还剩三十多" });
+  await flush(); await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 ada）我去看看", "（发给 ada）刚才说推广的钱花完了是猜的，核过了：还剩三十多"], "改过的发出去，原话不发");
+  assert.equal(asked().length, 1, "重发那一轮不再拦");
+  assert.ok(t.logs.some((l) => /final reply: the revised one after a hold, sent unchecked/.test(l.msg)));
+  t.clock.advance(120_000); await flush(); await flush();
+  assert.equal(sent().length, 2, "改过的发了：到点也不再补发原话");
+});
+
+test("最终回复（#0095）：拦下以后 90 秒没有新的回复，原话照发，记一笔「拦了没改成」", async () => {
+  const { t, sent } = blockLearning();
+  const main = await fromAda(t, "推广怎么样了");
+  await main.play({ say: "现在 1404 播放\n\n推广的钱差不多花完了" });
+  await flush(); await flush(); await flush();
+  assert.equal(sent().length, 0);
+  main.busy = true;   // 她在核，这一轮还没完
+  t.clock.advance(89_000); await flush(); await flush();
+  assert.equal(sent().length, 0, "90 秒内：还等着");
+  t.clock.advance(1_000); await flush(); await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 ada）现在 1404 播放", "（发给 ada）推广的钱差不多花完了"], "到 90 秒：原话照发，气泡照旧拆");
+  assert.ok(t.brain.central.since(0).some((e) => e.kind === "note" && e.meta?.finalHeldUnrevised === true));
+  assert.ok(t.logs.some((l) => l.level === "warn" && /final reply held for the owner was not revised/.test(l.msg)));
+});
+
+test("最终回复（#0095）：叫醒的那一轮没给新回复（NO_REPLY）或出错，原话马上照发", async () => {
+  for (const end of [{ say: "NO_REPLY" }, { fail: "api_error:overloaded" }]) {
+    const { t, sent } = blockLearning();
+    const main = await fromAda(t, "推广怎么样了");
+    await main.play({ say: "推广的钱差不多花完了" });
+    await flush(); await flush(); await flush();
+    assert.equal(sent().length, 0);
+    await main.play(end);
+    await flush(); await flush(); await flush();
+    assert.deepEqual(sent(), ["（发给 ada）推广的钱差不多花完了"], JSON.stringify(end));
+    assert.ok(t.brain.central.since(0).some((e) => e.kind === "note" && e.meta?.finalHeldUnrevised === true));
+  }
+});
+
+test("断言拦下（#0117 A）：话里有断言时拿草稿问一次教训，短话也问，对上的原文接在提示后面；原样再发照发、不再问；不是 ada 不问", async () => {
+  const { t, asked, sent } = blockLearning();
+  const main = await fromAda(t, "钱呢");
+  const send = (message: string, target = "ada") => main.play({ tool: { name: "message", args: { channel: "whatsapp", target, message } } });
+  await send("多半是推广刚停了");
+  assert.equal(sent().length, 0, "先不发");
+  assert.equal(asked().length, 1, "短话也拿草稿问了一次教训");
+  assert.match(asked()[0]!.topic, /多半是推广刚停了/);
+  assert.equal(lastResult(t), P.claimHeld({ words: ["多半是"], who: "ada", checks: [] }, "想起来的笔记：钱的数先去后台核"));
+  await send("多半是推广刚停了");
+  assert.deepEqual(sent(), ["（发给 ada）多半是推广刚停了"], "原样再发：照发");
+  assert.equal(asked().length, 1, "不再问");
+  await send("多半是推广刚停了", "小贝");
+  assert.equal(asked().length, 1, "不是 ada：不问教训");
+  assert.equal(lastResult(t), P.claimHeld({ words: ["多半是"], who: null, checks: [] }, ""), "只有断言那一句");
+});
+
+test("断言拦下（#0117 A）：发给 ada 的最终回复也带上对上的教训原文；教训对不上就只有断言那一句", async () => {
+  const { t, asked, sent } = blockLearning();
+  const main = await fromAda(t, "钱呢");
+  const n = main.sent.length;
+  await main.play({ say: "多半是推广刚停了" });
+  await flush(); await flush(); await flush();
+  assert.equal(sent().length, 0, "整段先不发");
+  assert.equal(asked().length, 1);
+  assert.equal(main.sent.length, n + 1, "叫醒她一次");
+  assert.equal(main.sent.at(-1)!.text, P.finalClaimHeld("ada", 90, "多半是推广刚停了", P.claimNote({ words: ["多半是"], who: "ada", checks: [] }, "想起来的笔记：钱的数先去后台核")));
+  // 书架上没有标了「提醒：发之前」的强教训：不问，只有断言那一句
+  const g = blockLearning();
+  (g.t.brain as unknown as { learning: { shelf: () => unknown } }).learning.shelf = () => ({ pages: [], books: [], problems: [] });
+  const m2 = await fromAda(g.t, "钱呢");
+  await m2.play({ say: "多半是推广刚停了" });
+  await flush(); await flush(); await flush();
+  assert.equal(g.asked().length, 0);
+  assert.equal(m2.sent.at(-1)!.text, P.finalClaimHeld("ada", 90, "多半是推广刚停了", P.claimNote({ words: ["多半是"], who: "ada", checks: [] }, "")));
+});
+
+test("最终回复（#0095）：回的不是 ada，有拦词也照旧马上发、不问", async () => {
+  const { t, asked, sent } = blockLearning();
+  t.brain.fromChannel({ channel: "whatsapp", senderId: "+6155500011", text: "推广怎么样" });
+  await flush(); await flush();
+  await t.driver.latest("main").play({ say: "推广的钱差不多花完了" });
+  await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 小贝）推广的钱差不多花完了"]);
+  assert.equal(asked().length, 0);
+});
+
+test("最终回复（#0095 收紧）：拦着期间用 message 发话不取消拦截；叫醒的那一轮没给新回复、但用 message 给 ada 发过话，算她自己改写了，原话不发", async () => {
+  const { t, sent } = blockLearning();
+  const main = await fromAda(t, "推广怎么样了");
+  await main.play({ say: "推广的钱差不多花完了" });
+  await flush(); await flush(); await flush();
+  assert.equal(sent().length, 0);
+  // 叫醒的那一轮：用 message 发了一句，最后没给新的回复
+  await main.play({ tool: { name: "message", args: { channel: "whatsapp", target: "ada", message: "我去后台核一下" } } });
+  await flush(); await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 ada）我去后台核一下"], "原话不发");
+  assert.ok(t.logs.some((l) => /the role sent to them with message; the held one is dropped/.test(l.msg)));
+  assert.ok(!t.brain.central.since(0).some((e) => e.meta?.finalHeldUnrevised === true), "不算拦了没改成");
+  t.clock.advance(120_000); await flush(); await flush();
+  assert.equal(sent().length, 1, "结算过了：到点也不补发");
+});
+
+test("最终回复（#0095 收紧）：拦着的时候别的轮结束不碰它（不放原话）；只在叫醒的那一轮结算", async () => {
+  const { t, sent } = blockLearning();
+  const main = await fromAda(t, "推广怎么样了");
+  await main.play({ say: "推广的钱差不多花完了" });
+  await flush(); await flush(); await flush();
+  const wakeId = main.sent.at(-1)!.id;
+  assert.equal(sent().length, 0);
+  // 不相干的一轮（回的是别的消息）：NO_REPLY、出错都不放原话
+  await main.play({ say: "NO_REPLY", answering: ["main#999"] });
+  await flush(); await flush(); await flush();
+  assert.equal(sent().length, 0, "别的轮结束：原话还压着");
+  assert.ok(!t.brain.central.since(0).some((e) => e.meta?.finalHeldUnrevised === true));
+  // 叫醒的那一轮结束、什么都没发：原话照发，记一笔
+  await main.play({ say: "NO_REPLY", answering: [wakeId] });
+  await flush(); await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 ada）推广的钱差不多花完了"]);
+  assert.ok(t.brain.central.since(0).some((e) => e.meta?.finalHeldUnrevised === true));
+});
+
+test("最终回复（#0095 审）：叫醒的那一轮被打断（不是出错）不发原话、接着拦；接着的那一轮给了改写版，发一次、不再拦", async () => {
+  const { t, sent } = blockLearning();
+  const main = await fromAda(t, "推广怎么样了");
+  await main.play({ say: "推广的钱差不多花完了" });
+  await flush(); await flush(); await flush();
+  assert.equal(sent().length, 0);
+  // 叫醒的那一轮开始了、还没报在回哪条；小贝来了一句，等 20 秒打断这一轮
+  main.busy = true;
+  t.brain.fromChannel({ channel: "whatsapp", senderId: "+6155500011", text: "在吗" });
+  await flush();
+  t.clock.advance(21_000);
+  await flush(); await flush(); await flush();
+  assert.equal(main.interrupted, 1);
+  assert.equal(sent().length, 0, "被打断：原话不发");
+  assert.ok(!t.brain.central.since(0).some((e) => e.meta?.finalHeldUnrevised === true));
+  assert.ok(t.logs.some((l) => /the woken turn was interrupted, still held/.test(l.msg)));
+  // 接着回小贝的那一轮：不碰它
+  await main.play({ say: "在的" });
+  await flush(); await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 小贝）在的"], "回别人的那一轮：原话还压着");
+  // 之后回 ada 的那一轮：给了改写版
+  await fromAda(t, "核了吗");
+  await main.play({ say: "刚才说推广的钱花完了是猜的，核过了：还剩三十多" });
+  await flush(); await flush(); await flush();
+  const toAda = () => sent().filter((s) => s.startsWith("（发给 ada）"));
+  assert.deepEqual(toAda(), ["（发给 ada）刚才说推广的钱花完了是猜的，核过了：还剩三十多"], "改写版发一次，原话不发");
+  assert.ok(t.logs.some((l) => /the revised one after a hold, sent unchecked/.test(l.msg)), "带 unchecked 发");
+  t.clock.advance(120_000); await flush(); await flush();
+  assert.equal(toAda().length, 1, "结算过了：到点也不补发");
+});
+
+test("最终回复（#0095 审）：到点原话发了以后，叫醒的那一轮晚到的改写版照发，发之前她的记忆里记一句原话已在超时时发出", async () => {
+  const { t, sent } = blockLearning();
+  const main = await fromAda(t, "推广怎么样了");
+  await main.play({ say: "推广的钱差不多花完了" });
+  await flush(); await flush(); await flush();
+  main.busy = true;
+  t.clock.advance(90_000); await flush(); await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 ada）推广的钱差不多花完了"], "到点：原话照发");
+  main.busy = false;
+  await main.play({ say: "刚才说推广的钱花完了是猜的，核过了：还剩三十多" });
+  await flush(); await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 ada）推广的钱差不多花完了", "（发给 ada）刚才说推广的钱花完了是猜的，核过了：还剩三十多"], "两版都发，不吞她的新回复");
+  const rows = t.brain.central.since(0);
+  const late = rows.findIndex((e) => e.meta?.finalHeldLate === true);
+  const revised = rows.findIndex((e) => e.meta?.sent === true && /还剩三十多/.test(e.text));
+  assert.ok(late >= 0 && late < revised, "那一句记在改写版发出去之前");
+  assert.equal(rows[late]!.text, B.brain.finalHeldLateNote("ada"));
+});
+
+test("最终回复（#0095 审）：不是叫醒的那一轮里用 message 发的话不算她改写了：叫醒的那一轮 NO_REPLY，原话照发", async () => {
+  const { t, sent } = blockLearning();
+  const main = await fromAda(t, "推广怎么样了");
+  await main.play({ say: "推广的钱差不多花完了" });
+  await flush(); await flush(); await flush();
+  const wakeId = main.sent.at(-1)!.id;
+  // 不相干的一轮里给 ada 发了一句
+  await main.play({ tool: { name: "message", args: { channel: "whatsapp", target: "ada", message: "顺便说一句，晚上吃面" } }, answering: ["main#999"] });
+  await flush(); await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 ada）顺便说一句，晚上吃面"]);
+  await main.play({ say: "NO_REPLY", answering: [wakeId] });
+  await flush(); await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 ada）顺便说一句，晚上吃面", "（发给 ada）推广的钱差不多花完了"], "原话照发");
+  assert.ok(t.brain.central.since(0).some((e) => e.meta?.finalHeldUnrevised === true));
+});
+
+test("最终回复和短话（#0095 审）：查拦词出错当没有拦词，照原样马上发，记一笔日志", async () => {
+  const { t, asked, sent } = blockLearning();
+  // 书架上那条教训的拦词一读就抛错（别的字段照常）
+  (t.brain as unknown as { learning: { shelf: () => unknown } }).learning.shelf = () => ({
+    pages: [{ ids: ["0001"], lessons: [{ strength: 5, send: true, get block(): string[] { throw new Error("书架读坏了"); } }] }], books: [], problems: [],
+  });
+  const main = await fromAda(t, "推广怎么样了");
+  await main.play({ say: "推广的钱差不多花完了" });
+  await flush(); await flush(); await flush();
+  assert.deepEqual(sent(), ["（发给 ada）推广的钱差不多花完了"], "最终回复：照原样发");
+  await main.play({ tool: { name: "message", args: { channel: "whatsapp", target: "ada", message: "钱花完了" } } });
+  await flush(); await flush();
+  assert.equal(sent().length, 2, "短话：照原样发");
+  assert.equal(asked().length, 0);
+  assert.ok(t.logs.some((l) => l.level === "warn" && /block words check failed/.test(l.msg)));
+});
+
+test("最终回复有正文又写了不发的标记（#0068）：整段照旧不发，回人的那一轮之后下一轮给她一句、日志记一行，只说一次；纯标记、自己醒的那一轮不提", async () => {
+  const g = gatewaySpy();
+  const t = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: g.gateway });
+  const main = () => t.driver.latest("main");
+  const hinted = () => /字正文，末尾又写了不发的标记/.test(main().sent.at(-1)!.text);
+  const dropped = () => t.logs.filter((l) => /final reply dropped/.test(l.msg));
+  const body = "电话改到三点了，别忘了";
+  // 1. 有人找她：正文 + 标记，整段不发，日志一行
+  await fromAda(t, "电话几点");
+  await main().play({ say: `${body}\n\nNO_REPLY` });
+  await flush(); await flush(); await flush();
+  assert.deepEqual(g.sends(), [], "照旧不发");
+  assert.equal(dropped().length, 1);
+  // 2. 下一轮（别人的话也一样）：带上一句，字数是正文的
+  await fromAda(t, "在吗");
+  assert.ok(hinted(), "下一轮告诉她");
+  assert.ok(main().sent.at(-1)!.text.includes(B.brain.droppedBodyHint(body.length)), "字数是去掉标记后的正文");
+  await main().play({ say: "在的" });
+  await flush(); await flush(); await flush();
+  assert.deepEqual(g.sends(), ["在的"]);
+  // 3. 只说一次
+  await fromAda(t, "又问一句");
+  assert.ok(!hinted(), "一次");
+  await main().play({ say: "好" });
+  await flush(); await flush(); await flush();
+  // 4. 纯标记：不提示
+  await fromAda(t, "不用回的");
+  await main().play({ say: "NO_REPLY" });
+  await flush(); await flush(); await flush();
+  await fromAda(t, "接着");
+  assert.ok(!hinted(), "纯标记不提示");
+  assert.equal(dropped().length, 1);
+  await main().play({ say: "嗯" });
+  await flush(); await flush(); await flush();
+  // 5. 自己醒的那一轮写了小结又写标记：谁也收不到，不提示、不记
+  t.brain.inbound({ from: "提醒", channel: "internal", text: "看看帮手", human: false });
+  await main().play({ answering: [], say: `帮手交回来了，稿子都弄好了。\n\nNO_REPLY` });
+  await flush(); await flush();
+  await fromAda(t, "最后一句");
+  assert.ok(!hinted(), "后台回合不提示");
+  assert.equal(dropped().length, 1, "后台回合不记");
+});
+
+test("oauth_org_not_allowed is a plan problem, not a lost login (#0115): what the owner and the mind are told does not say to log in again; other login codes are unchanged", () => {
+  const code = "oauth_org_not_allowed";
+  const owner = B.brain.loginLostOwner("12:50", code);
+  assert.ok(!owner.includes("点「重新登录」") && owner.includes("没用") && owner.includes("套餐"), owner);
+  assert.ok(!B.brain.turnFailedLogin(code).includes("/login") && B.brain.turnFailedLogin(code).includes("套餐"));
+  const back = B.brain.loginBackNote("12:50", "13:14", 24, 0, 0, code);
+  assert.ok(!back.includes("失效") && back.includes("套餐"), back);
+  assert.ok(B.brain.loginLostOwner("12:50", "authentication_failed").includes("重新登录"), "other codes as before");
+  assert.equal(B.brain.loginBackNote("03:00", "03:10", 10, 4, 0, "authentication_failed"), B.brain.loginBackNote("03:00", "03:10", 10, 4, 0));
+});
+
+test("oauth_org_not_allowed lost and back (#0115): the first wake after it works carries the plan wording, not the lost-login one", async () => {
+  const gateway = { connected: true, request: async () => ({ ok: true }) };
+  const t = makeBrain({ tools: { sendDryRun: false } }, undefined, { gateway: gateway as never });
+  t.driver.answerAsk(() => new Error("ask failed: api_error:oauth_org_not_allowed"));
+  const say = async (text: string) => { await handle(t.brain, { cmd: "tell", from: "阿青", text, here: true }); await flush(); };
+  const auth = async () => ((await handle(t.brain, { cmd: "status" })) as { claudeAuth: Record<string, unknown> }).claudeAuth;
+  for (const text of ["在吗", "还在吗"]) { await say(text); await t.driver.latest("main").play({ fail: "api_error:oauth_org_not_allowed" }); await flush(); await flush(); }
+  assert.equal((await auth()).failing, true);
+  t.clock.advance(5 * 60_000); await flush(); await flush();
+  t.driver.answerAsk(() => new Error("ask failed: api_error:rate_limit"));
+  t.clock.advance(5 * 60_000); await flush(); await flush(); await flush();
+  assert.deepEqual(await auth(), { failing: false });
+  const first = t.driver.latest("main").sent[0]!.text;
+  assert.ok(first.includes("（HH）你思考用的 Claude （套餐那边）从") && !first.includes("登录从"), first);
 });

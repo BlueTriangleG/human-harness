@@ -286,7 +286,7 @@ test("modules: B站's MCP server goes to the kernel only when its Python environ
   for (let i = 0; i < 100 && inKernel(); i++) await new Promise((r) => setTimeout(r, 20));
   assert.equal(inKernel(), false, "left out");
   // found by what it says, not by its place: where a required program (ffmpeg) is not on PATH, doctor's own line about that comes first
-  const lines = (await doctor(cfg, m)).find((r) => r.found.name === "bilibili")!.items;
+  const lines = (await doctor(cfg, m, undefined, { lang: "en" })).find((r) => r.found.name === "bilibili")!.items;
   assert.ok(lines.some((l) => l.status === "setup" && /packages did not install/.test(l.text)), JSON.stringify(lines));
 });
 

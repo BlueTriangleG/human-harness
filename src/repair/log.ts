@@ -5,16 +5,21 @@ import { B, N, R, fromEveryPack } from "../lang/index.ts";
 
 export interface RepairEvent {
   t: string;
-  kind: "check" | "merge" | "deploy" | "refused" | "restart" | "boot" | "healthy" | "rollback" | "audit" | "watch";
+  kind: "check" | "merge" | "deploy" | "refused" | "restart" | "boot" | "healthy" | "rollback" | "audit" | "watch" | "config" | "channel" | "people-hit" | "people-ok" | "people-check-failed";
   by?: string;
   fix?: string;
   from?: string;
   to?: string;
   text: string;
-  /** 部署时每个提交怎么放行的（会话批的、帮手审过的、主人批的原话、看守退回） */
+  /** 部署时每个提交怎么放行的（会话批的、帮手审过的、主人批的原话、看守退回）; channel: the paths deleted with a channel's login (src/channels/manage.ts) */
   items?: string[];
   /** 这次部署的入口检查是按守门目录里的跳过记录放过去的：谁放的、为什么 */
   entrySkip?: { by: string; why: string };
+  /** config: the instance config the owner changed in the app (src/config-write.ts): the keys (never their values), the new file's sha256 */
+  keys?: string[];
+  sha256?: string;
+  /** people-hit / people-ok: how many names on the role's list the added lines held, in how many places, and the role's reason (never the names, never where) */
+  people?: { words: number; places: number; reason?: string };
 }
 
 export function repairDir(stateDir: string): string {

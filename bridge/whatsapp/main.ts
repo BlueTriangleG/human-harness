@@ -5,10 +5,11 @@
 // auth directory. Only one process may use an auth directory at a time: WhatsApp drops the older connection.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, makeCacheableSignalKeyStore, useMultiFileAuthState } from "baileys";
+import makeWASocket, { Browsers, DisconnectReason, downloadMediaMessage, fetchLatestWaWebVersion, makeCacheableSignalKeyStore, useMultiFileAuthState } from "baileys";
 import { badTarget, notConnected, runBridge } from "../../src/channels/bridge.ts";
 import type { Channel, Delivered, InboundMessage } from "../../src/channels/types.ts";
 import type { Logger } from "../../src/log.ts";
+import { reconnectDelay, TOO_OLD, WaVersion } from "./version.ts";
 import { allowed, extOf, fresh, inbound, isGroup, lidOf, mediaContent, mediaOf, phoneOf, toJid, toWhatsAppText, unwrap, type Allow, type WaMessage } from "./map.ts";
 
 interface Own extends Allow { auth: string; media?: string }
@@ -27,6 +28,9 @@ function whatsapp(name: string, cfg: Own, media: string, log: Logger): Channel {
   let open = false;
   let stopped = false;
   let down: string | undefined;
+  let closes = 0;   // closes in a row since the last open, for the reconnect delay
+  let tooOld = false;   // the last close was a 405: look the version up again
+  const version = new WaVersion(fetchLatestWaWebVersion);
   const recent = new Map<string, WaMessage>();   // for quoting: baileys needs the message a reply quotes
 
   const senderOf = async (m: WaMessage): Promise<string | null> => {
@@ -63,20 +67,26 @@ function whatsapp(name: string, cfg: Own, media: string, log: Logger): Channel {
   };
   const connect = async (onMessage: (m: InboundMessage) => void): Promise<void> => {
     const { state, saveCreds } = await useMultiFileAuthState(cfg.auth);
+    const v = await version.get(tooOld);
+    if (tooOld) log.info("WhatsApp version looked up again after a 405", { version: v.join(".") });
+    tooOld = false;
     const s = makeWASocket({
-      auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, quiet) }, logger: quiet,
+      auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, quiet) }, logger: quiet, version: v,
       browser: Browsers.macOS("Desktop"), markOnlineOnConnect: false, syncFullHistory: false, shouldSyncHistoryMessage: () => false,
     });
     sock = s;
     s.ev.on("creds.update", saveCreds);
     s.ev.on("connection.update", ({ connection, lastDisconnect }) => {
-      if (connection === "open") { open = true; down = undefined; log.info("connected"); }
+      if (connection === "open") { open = true; down = undefined; closes = 0; log.info("connected"); }
       if (connection !== "close") return;
       open = false;
       const code = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
       if (code === DisconnectReason.loggedOut) { down = "logged out"; return log.error("logged out: link this device again", { code }); }
-      log.warn("connection closed, reconnecting", { code });
-      if (!stopped) setTimeout(() => void connect(onMessage).catch((e) => log.error("reconnect failed", { error: String(e) })), 3_000);
+      // backing off: a refused version (405) used to be retried every 3 s for hours (#0161)
+      tooOld = code === TOO_OLD;
+      const wait = reconnectDelay(closes++, code);
+      log.warn("connection closed, reconnecting", { code, inSeconds: Math.round(wait / 1000) });
+      if (!stopped) setTimeout(() => { if (!stopped) void connect(onMessage).catch((e) => log.error("reconnect failed", { error: String(e) })); }, wait);
     });
     s.ev.on("messages.upsert", ({ messages, type }) => {
       for (const m of messages as WaMessage[]) {

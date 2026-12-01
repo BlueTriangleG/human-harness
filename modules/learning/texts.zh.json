@@ -1,0 +1,5 @@
+{
+  "wizardAbout": "角色自己记、做事时会翻的笔记本。",
+  "meaning": "按意思找笔记页（有 OpenAI key）",
+  "words": "没有 OpenAI key：只按字面找笔记页（加一把 key 就能按意思找）"
+}

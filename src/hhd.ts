@@ -1,7 +1,8 @@
 // hhd：Human Harness 常驻进程。启动大脑、每 30 秒 tick 一次、开控制 socket。
 import { checkProviders } from "./providers.ts";
 import { restartStatus } from "./sleep/replay.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { configChangedMark, restartAskedMark } from "./config-write.ts";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { constants as perf, performance, PerformanceObserver, type PerformanceEntry } from "node:perf_hooks";
@@ -17,6 +18,7 @@ import { findSkills, materializeSkillsPlugin } from "./persona/skills.ts";
 import { Brain, peopleSwitchFileOf } from "./brain.ts";
 import { SdkDriver } from "./kernel/sdk.ts";
 import { serve } from "./control.ts";
+import { startVoiceFor } from "./voice/server.ts";
 import { GatewayClient, readGatewayAuth } from "./gateway/client.ts";
 import { closeComputerNow } from "./tools/computer.ts";
 import { openChannels } from "./channels/send.ts";
@@ -32,7 +34,7 @@ import { loadStatusFile, readLoadTight } from "./basal/dispatch.ts";
 import { makeLearning } from "./learning/runtime.ts";
 import { Chrome } from "./browser/chrome.ts";
 import { loadRules, type RepairRules } from "./repair/rules.ts";
-import { RestartGate, HealthMark, markBoot, snapshotDb, snapshotAtBoot, ensureWatchdog, countTurns, stopRecorded, bridgeRecords, calmNow } from "./repair/restart.ts";
+import { RestartGate, HealthMark, bootNote, markBoot, snapshotDb, snapshotAtBoot, ensureWatchdog, countTurns, stopRecorded, bridgeRecords, calmNow } from "./repair/restart.ts";
 import { readDeployed } from "./repair/log.ts";
 import { SHARED_REPO } from "./repair/machine.ts";
 import { loadModules } from "./modules/load.ts";
@@ -73,6 +75,11 @@ async function main(): Promise<void> {
   // not deployed by repair (no deployed.json: repair restarts its own) takes it up by restarting once she is calm
   const codeVersion = (): string | null => { try { return (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "package.json"), "utf8")) as { version?: string }).version ?? null; } catch { return null; } };
   const bootVersion = codeVersion();
+  // when this hhd started (the environment page shows it); the owner's change to the instance config in the app
+  // (writeConfig) leaves a mark, taken up by restarting once she is calm, as the key is
+  const startedAt = Date.now();
+  const since = (mark: string): boolean => { try { return statSync(mark).mtimeMs > startedAt; } catch { return false; } };
+  const configChanged = (): boolean => since(configChangedMark(cfg.stateDir)), restartAsked = (): boolean => since(restartAskedMark(cfg.stateDir));
   let mem: EventMemory | undefined;
   if (ev?.enabled) {
     const key = bootKey;
@@ -129,9 +136,17 @@ async function main(): Promise<void> {
     const root = join(dirname(fileURLToPath(import.meta.url)), "..");
     const rules = loadRules(root);
     restartRules = rules.restart;
+    // 换了版本起来（部署后重启、看守退回）：告诉她一声，她好跟在等的人说（#0102：11-22 起来了 13 分钟没人知道）
+    const note = bootNote(cfg.stateDir, cfg.schedule.timezone, Date.now());
     const bootCommit = markBoot(cfg.stateDir, process.pid, root, SHARED_REPO);
+    if (note) brain.remind(note);
     restartGate = new RestartGate({
       stateDir: cfg.stateDir, rules, tz: cfg.schedule.timezone, now: Date.now, bootCommit,
+      // 电话通着、回放在跑：不重启（#0102）；等久了叫她一声，之后前台先别接新的
+      holdOff: () => !!voice?.active || brain.replayRunning,
+      nudge: (text) => brain.restartNotice(text),
+      holdFocus: (ms) => brain.holdFocus(ms),
+      drain: (ms) => brain.holdForRestart(ms),
       // The console is its own process (KeepAlive): stop the one this role recorded in its state directory; launchd starts it on the new code
       // the console and the channel bridges, by the pids this role recorded (launchd brings them back on the new code)
       restartConsole: () => { for (const r of ["console.json" as const, ...bridgeRecords(cfg.stateDir)]) stopRecorded(cfg.stateDir, r); },
@@ -166,7 +181,11 @@ async function main(): Promise<void> {
     ...statusExtraOf(misconfig)(),
     // whether this hhd runs with a key, and whether the one in secrets.json is another (taken up at a calm restart); never the key
     openai: { keyed: bootKey !== null, pending: loadOpenAIKey(cfg.stateDir) !== bootKey },
+    startedAt, configPending: configChanged(), restartPending: restartAsked(),
   }));
+  const voice = await startVoiceFor(cfg, () => brain.speechLine(), () => readLoadTight(loadStatus, Date.now()), log.child("voice"),
+    async () => (await modules.run("load-guard", "load.py", ["make-room", "call"], { timeoutMs: 45_000 }))?.code === 0,
+    () => brain.takeRunner(), { whoIs: (n) => brain.whoIsNumber(n), keyterms: (base) => brain.phoneKeyterms(base) });   // #0136; #0165: who a number is, the names to listen for: a call she made is a runner's when one is armed for it   // #0099; #0118: a call that comes in when the machine is tight stops her own heavy work first
   await channels.start((m) => brain.fromChannel(m));
   // the collections of the last minute: a stall that a full collection filled is the machine paging hhd's heap back in
   // (11-17: the stalls came with 100–500 MB free and most of hhd's pages compressed or swapped out), not code that computes
@@ -236,11 +255,13 @@ async function main(): Promise<void> {
       else {
         // the OpenAI key changed since hhd started, or (no repair deploys) the code under it was upgraded
         const why = loadOpenAIKey(cfg.stateDir) !== bootKey ? "openai: the key changed, restarting while she is calm to take it up"
+          : configChanged() ? "config: the owner changed the instance config in the app, restarting while she is calm to take it up"
+          : restartAsked() ? "restart: the owner asked in the app, restarting once she is calm"
           : !readDeployed(cfg.stateDir) && codeVersion() !== bootVersion ? "upgrade: the code was upgraded, restarting while she is calm to run it" : null;
         if (!why) keyCalm = 0;
         else {
           const rule = restartRules ?? { quiet: ["00:00", "00:00"] as [string, string], calmChecks: 3 };
-          keyCalm = calmNow(restartStatus(brain.status(), brain.replayRunning), Date.now(), cfg.schedule.timezone, rule.quiet) ? keyCalm + 1 : 0;
+          keyCalm = !voice?.active && calmNow(restartStatus(brain.status(), brain.replayRunning), Date.now(), cfg.schedule.timezone, rule.quiet) ? keyCalm + 1 : 0;   // 电话通着不重启（#0102）
           if (keyCalm >= rule.calmChecks) { log.info(why, { from: bootVersion, to: codeVersion() }); await shutdown("restart"); }
         }
       }
@@ -259,6 +280,7 @@ async function main(): Promise<void> {
     stopModuleProcesses();
     stopLoopWatch();
     server.close();
+    await voice?.close();   // 通话中的工作进程一起退
     await brain.stop();
     // 部署带数据库迁移：大脑停下、不再写了，这一刻备份（新版本起不来时看守拿它恢复）
     if (sig === "restart" && restartGate?.snapshot) {

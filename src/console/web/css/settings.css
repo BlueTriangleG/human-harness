@@ -27,8 +27,6 @@
 
 /* 设置 → memory and learning: the role's OpenAI key (js/openai.js) */
 #okey { max-width: 720px; }
-#okey + .sblock { margin-top: 28px; }
-#langs + #okeyhead { margin-top: 28px; }
 .okey-lead { margin: 0 0 10px; max-width: 46em; }
 .okey-now { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 18px; margin: 0 0 14px; font-size: var(--fs-sm); }
 .okey-now dt { color: var(--muted); }
@@ -57,3 +55,90 @@
   .prow { grid-template-columns: 80px minmax(0, 1fr); }
   .pwhy, .pextra, .pfix { grid-column: 1 / -1; }
 }
+
+/* the bar across the top (js/env.js): Claude signed out, or anything around it broken; settings → Claude login (js/claude.js) */
+#authbar { grid-area: bar; display: flex; align-items: center; gap: 14px; padding: 8px 20px; background: var(--err); color: var(--paper); font-weight: 600; }
+#authbar[hidden] { display: none; }
+#authbar button { border: 1px solid var(--paper); background: none; color: var(--paper); border-radius: 6px; padding: 2px 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+body.human #authbar { display: none; }
+#claude { max-width: 720px; }
+.ckind { margin: 0 0 10px; }
+.crow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 0; }
+#claude button { border: 1px solid var(--grid); background: none; border-radius: 6px; padding: 4px 12px; font-size: var(--fs-sm); color: var(--ink); cursor: pointer; white-space: nowrap; }
+#claude button.primary { background: var(--ink); border-color: var(--ink); color: var(--paper); font-weight: 600; }
+#claude button.link { border: 0; padding: 4px 0; color: var(--say); text-decoration: underline; }
+#claude button:disabled { opacity: .5; cursor: default; }
+.cflow { margin: 10px 0 0; }
+.cflow > button { margin-top: 10px; }
+.cinput { flex: 1; min-width: 18em; font: var(--fs-sm) var(--mono); padding: 5px 10px; border: 1px solid var(--grid); border-radius: 6px; background: var(--panel); color: var(--ink); }
+#claude .status { margin: 6px 0 0; font-size: var(--fs-sm); }
+#claude .status.bad { color: var(--err); }
+#claude .hint { margin: 8px 0 0; }
+
+/* settings → environment (js/env.js): the ten groups, an item a line; a row's block of settings opens under it */
+#env { max-width: 880px; }
+.envhead { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+.envhead .hint { margin: 0; }
+.envhead button { border: 1px solid var(--grid); background: none; border-radius: 6px; padding: 2px 10px; font-size: var(--fs-sm); color: var(--ink); cursor: pointer; }
+.envhead button:disabled { opacity: .5; cursor: default; }
+.envgroup { margin: 16px 0 0; }
+.envgroup h4 { margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 600; color: var(--muted); }
+.envitems { list-style: none; margin: 0; padding: 0; }
+.envrow { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; gap: 2px 12px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--grid); font-size: var(--fs-sm); }
+.envstate { font-weight: 600; }
+.envrow[data-state="ok"] .envstate { color: var(--say); }
+.envrow[data-state="setup"] .envstate { color: var(--think); }
+.envrow[data-state="broken"] .envstate { color: var(--err); }
+.envrow[data-state="unknown"] .envstate, .envrow[data-state="unchecked"] .envstate, .envrow[data-state="off"] .envstate { color: var(--muted); }
+.envmore { padding: 5px 0; border-top: 1px solid var(--grid); font-size: var(--fs-sm); }
+.envmore > button.link { border: 0; background: none; padding: 0 0 0 104px; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: var(--fs-sm); }
+.envmore > .envitems { margin-top: 5px; }
+.envrow[data-state="unchecked"] .envtext { color: var(--muted); }
+.envrow button.link { border: 0; background: none; padding: 0; color: var(--say); text-decoration: underline; cursor: pointer; font-size: var(--fs-sm); white-space: nowrap; }
+.envcmd { grid-column: 2 / -1; display: flex; gap: 10px; align-items: baseline; }
+.envcmd .cmd { font: var(--fs-xs) var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.envdrawer { grid-column: 1 / -1; margin: 8px 0 6px; padding: 12px 0 12px 16px; border-left: 3px solid var(--grid); }
+.envrow[data-state="broken"] .envdrawer { border-left-color: var(--err); }
+@media (max-width: 720px) { .envrow { grid-template-columns: 80px minmax(0, 1fr); } .envrow > button { grid-column: 2; justify-self: start; } }
+
+/* settings → environment: a form for what the app may change of the config, under its row (js/config.js) */
+.cfg { max-width: 720px; }
+.cfg > .hint:first-child { margin: 0 0 10px; }
+.cfgrow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0 0; }
+.cfginput { min-width: 14em; font: var(--fs-sm) var(--mono); padding: 5px 10px; border: 1px solid var(--grid); border-radius: 6px; background: var(--panel); color: var(--ink); }
+.cfgrow .cfginput:first-child { flex: 1; }
+.cfg button { border: 1px solid var(--grid); background: none; border-radius: 6px; padding: 4px 12px; font-size: var(--fs-sm); color: var(--ink); cursor: pointer; white-space: nowrap; }
+.cfg button.primary { background: var(--ink); border-color: var(--ink); color: var(--paper); font-weight: 600; }
+.cfg button.link { border: 0; padding: 4px 0; color: var(--say); text-decoration: underline; }
+.cfg button:disabled { opacity: .5; cursor: default; }
+.cfg .hint { margin: 8px 0 0; }
+.cfg .status { margin: 8px 0 0; font-size: var(--fs-sm); }
+.cfg .status.bad { color: var(--err); }
+.cfgenv { list-style: none; margin: 0; padding: 0; }
+.cfgenv li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 4px 0; }
+.cfgenv code { min-width: 12em; font: var(--fs-sm) var(--mono); }
+.cfgenv .cfginput { flex: 1; }
+.cfggrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(15em, 1fr)); gap: 10px 16px; }
+.cfglabel { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-sm); color: var(--muted); }
+.cfglabel .cfginput { min-width: 0; color: var(--ink); }
+.cfgcheck { display: flex; gap: 8px; align-items: center; margin: 0 0 10px; font-size: var(--fs-sm); }
+/* the reflection's list: the text, then the lines a save would change */
+.cfgtopics { display: block; width: 100%; box-sizing: border-box; font: var(--fs-sm)/1.6 var(--mono); padding: 8px 10px; border: 1px solid var(--grid); border-radius: 6px; background: var(--panel); color: var(--ink); resize: vertical; }
+.cfgtopics[readonly] { color: var(--muted); }
+.cfgdiff { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--grid); border-radius: 6px; font: var(--fs-sm)/1.6 var(--mono); }
+.cfgdiff .hint { margin: 0 0 6px; font-family: var(--sans); }
+.cfgdiff .add, .cfgdiff .del { display: flex; white-space: pre-wrap; }
+.cfgdiff .mark { flex: 0 0 1.6em; font-weight: 700; }
+.cfgdiff .add { color: var(--say); }
+.cfgdiff .del { color: var(--err); }
+.cfgdiff .del .line { text-decoration: line-through; }
+
+/* settings → environment, channels (js/channels.js): the connect form, a pairing code, an install's last lines */
+.chan h5 { margin: 14px 0 4px; font-size: var(--fs-sm); }
+.chan p { margin: 4px 0; font-size: var(--fs-sm); }
+.chancode { margin: 10px 0; padding: 10px 14px; border: 1px solid var(--grid); border-radius: 8px; background: var(--panel); }
+.chancodetext { font: 600 28px var(--mono); letter-spacing: .12em; margin: 6px 0 !important; }
+.chanlines { max-height: 14em; overflow: auto; font: var(--fs-xs) var(--mono); white-space: pre-wrap; color: var(--muted); }
+.chanask { margin: 6px 0 10px; padding: 10px 14px; border: 1px solid var(--err); border-radius: 8px; }
+.cfg button.danger { background: var(--err); border-color: var(--err); color: var(--paper); font-weight: 600; }
+.cfgrow > .hint { flex-basis: 100%; margin: 4px 0 0; }

@@ -195,6 +195,7 @@
   "act._verify_one.7": "别重发；过几个小时再查，一直这样就是被风控了",
   "act._verify_one.8": "{me}自己看得见；别人那边确认不了",
   "act._verify_one.9": "不登录的人只能看到最新 3 条评论，这条已经被挤下去了，看不出别人能不能看到",
+  "act._verify_one.10": "B站风控挡了（{code}），这次查不了，不等于没查到；歇几分钟再查",
   "act.res.1": "查不了",
   "act.comment_verify.1": "给 bvid + rpid，或者 recent=N",
   "act.send_danmaku.1": "弹幕要 1–100 字",
@@ -309,5 +310,10 @@
   "core.explain_exc.detail": "{a}：{b}",
   "wizardTitle": "B站",
   "wizardAbout": "它自己的 B站 账号：看视频、评论、发私信。",
-  "wizardHow": "以后给它登录它自己的 B站 账号，手册里有步骤。"
+  "wizardHow": "以后给它登录它自己的 B站 账号，手册里有步骤。",
+  "noPython": "还没有 Python 环境：hh modules run bilibili ../bin/setup.sh",
+  "pythonOk": "Python 环境在",
+  "packagesFailed": "Python 环境在，但它的包没装上（bilibili-api-python 要更新的 Python）：bin/setup.sh 跑通之前，B站 的工具都关着",
+  "loggedIn": "存着一份 B站 登录（auth_status 能看它还有没有效）",
+  "noLogin": "还没有 B站 登录：在角色自己的 Chrome 里登录 bilibili.com，再调一次 auth_sync"
 }

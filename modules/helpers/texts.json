@@ -5,6 +5,14 @@
   "eventQuota": "out of quota: ",
   "eventFailed": "stopped on an error: ",
   "unseenWhileWorking": "[What {me} said while you were working, which you did not see]\n{list}",
+  "halfNudge": "Carry on and finish, then reply; do not stop on half a sentence",
+  "logHalfNudge": "{name}: the turn ended on an announcement ({rule}), sent back once without waking the owner: {head}",
+  "eventNudged": "(sent back once automatically) ",
+  "eventToolPending": "(it had said it, but its tool call was still pending and never ran) ",
+  "eventBodyBeforeNudge": "Before the nudge:\n{before}\n\nAfter the nudge:\n{after}",
+  "logStopReread": "{name}: the last entry was not an end_turn when the Stop hook ran; read again {n} time(s) over {sec} s: {result}",
+  "rereadFound": "found it",
+  "rereadNot": "still not there, went on with what was on disk",
   "eventDone": "is done: {first_line}",
   "logRespawn": "bg job {bg_id} has no --settings among its respawnFlags; the whole set of options is added when it is started again",
   "logStuck": "bg {bid} is stuck at the start (no prompt); {next}",
@@ -109,5 +117,7 @@
   "dispatchDone": "A background job finished (exit code {rc}): {desc}. Directory {dir}. Check RESULT now and, if it passes, tell {owner} yourself without waiting to be asked.",
   "senseNote.cc": "a helper session answered, failed, ran out of quota, or has been quiet a long time",
   "wizardTitle": "Helpers",
-  "wizardAbout": "Starts Claude Code helpers for longer work and hears back when they are done."
+  "wizardAbout": "Starts Claude Code helpers for longer work and hears back when they are done.",
+  "untrusted": "Claude Code does not trust {dir} yet, so helpers there run as claude -p (about twice the quota): run claude in it once and accept the prompt",
+  "ok": "the helpers' command answers"
 }

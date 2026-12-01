@@ -157,9 +157,9 @@ test("parity dump tools on the fixture: two runs are byte-identical; every main 
   const totals = (cov.returned as { totals: unknown }).totals;
   const nightTools = covered.night.tools.length;
   assert.deepEqual(totals, { day: count(covered.regions.flatMap((r) => r.tools)), night: count(covered.night.tools), skipped: ["browser", "computer"] });
-  assert.deepEqual(totals, { day: { called: 83, storedCalls: 20 }, night: { called: nightTools, storedCalls: 1 }, skipped: ["browser", "computer"] });
+  assert.deepEqual(totals, { day: { called: 85, storedCalls: 20 }, night: { called: nightTools, storedCalls: 1 }, skipped: ["browser", "computer"] });
   assert.ok(nightTools > 1 && nightTools === inNight.filter((r) => r.isError === true || r.isError === false).length - 1, "one {} call per night tool, plus the one stored call");
-  assert.deepEqual([end.at(-4)!.kind, end.at(-4)!.level, end.at(-4)!.msg], ["log", "info", `parity: tools called=83(day)+${nightTools}(night) stored-calls=20(day)+1(night) skipped=browser,computer`]);
+  assert.deepEqual([end.at(-4)!.kind, end.at(-4)!.level, end.at(-4)!.msg], ["log", "info", `parity: tools called=85(day)+${nightTools}(night) stored-calls=20(day)+1(night) skipped=browser,computer`]);
   assert.deepEqual(end.slice(-3).map((r) => [r.kind, r.name]), [["state", "status"], ["state", "db"], ["state", "files"]]);
 });
 

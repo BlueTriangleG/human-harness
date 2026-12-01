@@ -557,24 +557,126 @@ def last_reply(path, since=None):
     """这一轮它最后回的那段话（最后一条 assistant 文字）。"""
     last = ""
     try:
-        for line in open(path, encoding="utf-8", errors="replace"):
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            msg = e.get("message")
-            if e.get("type") != "assistant" or e.get("isSidechain") or not isinstance(msg, dict):
-                continue
-            if since is not None and iso_time(e.get("timestamp")) <= since:
-                continue
-            c = msg.get("content")
-            if isinstance(c, list):
-                t = "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text").strip()
-                if t:
-                    last = t
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                msg = e.get("message")
+                if e.get("type") != "assistant" or e.get("isSidechain") or not isinstance(msg, dict):
+                    continue
+                if since is not None and iso_time(e.get("timestamp")) <= since:
+                    continue
+                c = msg.get("content")
+                if isinstance(c, list):
+                    t = "\n".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text").strip()
+                    if t:
+                        last = t
     except OSError:
         pass
     return last
+
+
+# #0153：帮手回半句就停（「Now the filter…」「先拼图：」），每回都叫醒岚重读上下文。收工时认出这种预告，自动催一次。
+# 规则是拿 11-29/30 的历史回话离线算出来的：1286 条真收工回话零误判。「在等后台通知」不算：约六成后面会自己被叫醒。
+HALF_ANN_START = re.compile(r"(?:接下来|下一步|马上|这就(?:去|看|跑|查|核|改)|现在(?:就)?去(?:跑|看|查|核|改)|我去(?:看|跑|查|核|改)(?!过)|"
+                            r"Now (?:the|I'?ll|I will|let'?s|on to|to)\b|"
+                            r"Let me (?:check|run|look|fix|verify|try)\b|I'll (?:check|run|look|fix|verify|try|now)\b|"
+                            r"I will (?:check|run|look|fix|verify|try|now)\b|First\b)")   # only words that announce, not ones a closing sentence may open with（然后、接着、下面、Then 不算）
+HALF_ANN_CLAUSE = re.compile(r"(?:先|马上|这就|我去|我来|我先|我看|我查|我核|改用|重跑|复跑|"
+                             r"现在(?:在|就)?(?:重|复|跑|逐|开|用|查|看|测|去|来|验|做|量|渲|把|读|写|改))")
+HALF_WAITING = re.compile(r"(?:后台|通知|叫醒|唤醒|子代理|分身|帮手|监视器|[Mm]onitor|还在跑|还在渲|等.{0,8}(?:回来|结果|交回|选定|你)|等它|"
+                          r"background|notif|resume|when it |[Ww]aiting|still running|is running)")
+HALF_DELIVERED = re.compile(r"(?:结论|通过|打回|做完了|完成了|已完成|没问题|没有问题|写好了|写完了|搞定|需要你|要你|你定|你选|告诉我|是否|要不要|行不行|"
+                            r"你的|看你|你来|你决定|[?？]\s*$|Verified-by|[Dd]one\b|[Pp]ass(?:ed)?\b)")
+HALF_NOT_A_REPLY = re.compile(r"^(?:API Error|Not logged in|No response|Credit|Prompt is too long)")
+HALF_MAX = 300
+
+
+def half_rule(text):
+    """这条收工回话像预告而不是交差就返回命中的规则名，否则 None。
+    要同时满足：短（≤300 字）、没有代码块列表、没提后台通知子代理、最后一句没有交差词、不以问号收尾，并且命中下面一条：
+    trailing-colon：以冒号或省略号结尾；sentence-start：最后一句以「接下来、Now、现在去、马上、我去…」开头（带句号也催）；
+    clause-start：没有以「。！？.!?」收尾，最后两个分句之一以「先、马上、现在重跑…」开头。
+    已知漏报（#0153 review0153 第 3 点，先不管）：提到后台、通知、子代理、帮手的（历史上约六成后面会自己被叫醒，故意不算）、
+    带代码块或列表的、超过 300 字的、以句号收尾又不以预告词开头的。后一类里「话说完了、工具调用还挂着」的由 tool_call_pending 兜底。"""
+    t = (text or "").strip()
+    if not t or len(t) > HALF_MAX or HALF_NOT_A_REPLY.match(t):
+        return None
+    if "```" in t or re.search(r"^\s*(?:[-*]\s|\d+[.、]\s|\|)", t, re.M) or HALF_WAITING.search(t):
+        return None
+    core = re.sub(r"[)）」』”’\"'*`\s]+$", "", t)      # 收尾的括号、引号不算
+    sentences = [s.strip() for s in re.split(r"[。！？!?]|(?<=\.)\s+|\n+", core) if s.strip()]
+    if not sentences or HALF_DELIVERED.search(sentences[-1]) or re.search(r"[?？]$", core):
+        return None
+    if re.search(r"[:：…]$", core) or re.search(r"\.{3}$", core):
+        return "trailing-colon"
+    last = sentences[-1]
+    if HALF_ANN_START.match(last):    # 预告词开头的句子，带不带句号都催（review0153 第二轮）
+        return "sentence-start"
+    if re.search(r"[。！？.!?]$", core):    # 其余以句号等收尾的：正常收尾，不算
+        return None
+    clauses = [c.strip() for c in re.split(r"[，,；;：:]", last) if c.strip()]
+    if any(HALF_ANN_CLAUSE.match(c) for c in clauses[-2:]):
+        return "clause-start"
+    return None
+
+
+STOP_REREADS = 16       # 11-30 plan0152：Stop 钩子比最后一条 assistant 落盘还早，读到 9 分钟前的旁白当成回话。读到的最后一条
+STOP_REREAD_SEC = 0.5   # assistant 不是 end_turn 就隔 0.5 秒重读，最多 16 次（8 秒；真最后条目比钩子早 3–7 秒），还不是就照现在的逻辑走
+
+
+def last_stop_reason(path):
+    """转录里最后一条 assistant（不含子代理）的 stop_reason；没有就 None。"""
+    reason = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                msg = e.get("message")
+                if e.get("type") == "assistant" and not e.get("isSidechain") and isinstance(msg, dict):
+                    reason = msg.get("stop_reason")
+    except OSError:
+        pass
+    return reason
+
+
+def settled_reply(path, since, log=None):
+    """last_reply，但最后一条 assistant 还没收尾（不是 end_turn）时先等它落盘，别拿旧话。等过就用 log 记一笔：重读几次、读到没有。"""
+    waited = 0
+    while os.path.exists(path) and last_stop_reason(path) != "end_turn" and waited < STOP_REREADS:
+        time.sleep(STOP_REREAD_SEC)
+        waited += 1
+    if waited and log:
+        log(waited, last_stop_reason(path) == "end_turn")
+    return last_reply(path, since=since)
+
+
+def tool_call_pending(path):
+    """转录最后一条 assistant 是工具调用、后面没有 user（没有 tool_result）：话说完了，工具调用还挂着没跑，这一轮就结束了。"""
+    pending = False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                msg = e.get("message")
+                if e.get("isSidechain") or not isinstance(msg, dict):
+                    continue
+                if e.get("type") == "assistant":
+                    c = msg.get("content")
+                    pending = isinstance(c, list) and any(isinstance(x, dict) and x.get("type") == "tool_use" for x in c)
+                elif e.get("type") == "user":
+                    pending = False
+    except OSError:
+        pass
+    return pending
 
 
 def iso_time(value):
@@ -688,7 +790,9 @@ def cmd_hook(kind):
         save(name, m)
         event(name, k, (say("eventQuota") if k == "quota" else say("eventFailed")) + first_line(err))
         return
-    reply = last_reply(ev.get("transcript_path") or transcript(m) or "")
+    path = ev.get("transcript_path") or transcript(m) or ""
+    reply = settled_reply(path, m.get("started"), lambda n, ok: runner_log(
+        name, say("logStopReread", name=name, n=n, sec=round(n * STOP_REREAD_SEC, 1), result=say("rereadFound" if ok else "rereadNot"))))    # 这一轮的话：别拿上一轮的旧话来判、来发
     with inbox_lock(name):    # 和 cmd_send 的「busy 判断 + 写 inbox」互斥：话要么在这里被读走，要么 send 看到 idle 另开一轮
         msgs, total = unread(name)
         if msgs:  # 收工那一刻还有没看到的插话：不让它停，带着这些话接着干
@@ -699,11 +803,25 @@ def cmd_hook(kind):
         m = load(name)
         if m.get("state") in ("stopped", "needs_input"):
             return
+        pending = tool_call_pending(path)
+        # 工具调用挂着没跑就收了工，一定没做完：不看文字、不看标点。其余看文字（half_rule）
+        rule = half_rule(reply) or ("tool-pending" if pending else None)
+        nudged = m.get("nudged_turn") == m.get("turn")
+        if rule and not nudged:    # #0153：半句收尾，这一轮还没催过：不叫醒岚，让它接着做完（每轮最多一次）
+            m["nudged_turn"] = m.get("turn")
+            m["nudged_reply"] = reply.strip()    # 催之前的原文：叫醒岚时要一起带上
+            save(name, m)
+            runner_log(name, say("logHalfNudge", name=name, rule=rule, head=reply.strip()[:80].replace("\n", " ")))
+            print(json.dumps({"decision": "block", "reason": say("halfNudge")}, ensure_ascii=False))
+            return
         with open(p(name, "last.md"), "w") as f:
             f.write(reply)
+        before = m.pop("nudged_reply", "") if nudged else ""
         m.update(state="idle", pid=None, ended=time.time())
         save(name, m)
-    event(name, "done", say("eventDone", first_line=first_line(reply)), body=reply.strip())
+    note = (say("eventNudged") if rule and nudged else "") + (say("eventToolPending") if pending else "")
+    body = say("eventBodyBeforeNudge", before=before, after=reply.strip()) if before else reply.strip()
+    event(name, "done", note + say("eventDone", first_line=first_line(reply)), body=body)
 
 
 # ---------- 命令 ----------

@@ -117,5 +117,6 @@ export function systemd(d: SystemdDeps): ServiceManager {
       return { ...r, removed: files };
     },
     startCommand: (job) => `systemctl --user daemon-reload && systemctl --user enable --now ${unitOf(job)}`,
+    restartCommand: (label) => `systemctl --user restart ${label}.service`,
   };
 }

@@ -19,6 +19,8 @@ ICONKEY="" UI=""
 [ "$ID" = ai.hh.human ] && UI="  <key>LSUIElement</key><true/>${HH_COMMAND:+
   <key>HHCommand</key><string>$(xml "$HH_COMMAND")</string>}${HH_NODE:+
   <key>HHNode</key><string>$(xml "$HH_NODE")</string>}"
+# HH_SOURCE: the hash of these sources (src/services/app.ts appSource), so HH can tell an app built from older ones
+SRC=${HH_SOURCE:+  <key>HHSource</key><string>$(xml "$HH_SOURCE")</string>}
 # a role's app opens its permission page for <bundle id>://grants (the console's settings page links to it)
 case $ID in ai.hh.role.*) UI="  <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>$ID</string><key>CFBundleURLSchemes</key><array><string>$ID</string></array></dict></array>" ;; esac
 # no picture given: one drawn (icon.swift): a role's first letter on its colour (HH_ICON_LETTER, HH_ICON_COLOR), Human's dots
@@ -49,6 +51,7 @@ cat > "$C/Info.plist" <<PL
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
 $UI
+$SRC
   <key>NSAppleEventsUsageDescription</key><string>$(xml "$NAME") controls other apps when it is asked to.</string>
 $ICONKEY
 </dict>

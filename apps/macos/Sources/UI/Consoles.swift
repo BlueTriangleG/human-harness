@@ -23,7 +23,7 @@ struct RoleInfo: Codable, Hashable {
 /** a role as its console's /api/summary says (machine.ts summaryOf); not answering, down */
 struct RoleState {
   struct Today: Decodable { let stops: Int; let refusals: Int; let blocks: Int }
-  struct Summary: Decodable { let up: Bool; let alertness: String?; let busy: Bool; let quota: Int?; let load: String?; let today: Today; let rulesErrors: Int }
+  struct Summary: Decodable { let up: Bool; let alertness: String?; let busy: Bool; let quota: Int?; let load: String?; let today: Today; let rulesErrors: Int; let signedOut: Bool?; let needsYou: Int? }
   let info: RoleInfo
   let summary: Summary?
   var id: String { info.id }
@@ -36,6 +36,10 @@ struct RoleState {
   var load: String? { summary?.load }
   var today: Today { summary?.today ?? Today(stops: 0, refusals: 0, blocks: 0) }
   var rulesErrors: Int { summary?.rulesErrors ?? 0 }
+  /** its turns refused for its Claude login (an older console does not say: not signed out) */
+  var signedOut: Bool { summary?.signedOut ?? false }
+  /** signed out, or something around it broken (its console's settings → environment says what) */
+  var needsYou: Bool { signedOut || (summary?.needsYou ?? 0) > 0 }
 
   /** the same reading as the page's (js/machine.js stateOf) */
   enum Kind { case down, trouble, asleep, busy, idle }
@@ -62,7 +66,7 @@ extension RoleState.Today {
 }
 
 extension RoleState.Summary {
-  private enum K: String, CodingKey { case up, alertness, busy, quota, load, today, rulesErrors }
+  private enum K: String, CodingKey { case up, alertness, busy, quota, load, today, rulesErrors, signedOut, needsYou }
   init(from d: Decoder) throws {
     let c = try d.container(keyedBy: K.self)
     let word = { (k: K) in (try? c.decode(String.self, forKey: k)).flatMap { $0.range(of: "^[a-z][a-z-]{0,23}$", options: .regularExpression) != nil ? $0 : nil } }
@@ -71,7 +75,8 @@ extension RoleState.Summary {
               quota: q.flatMap { $0.isFinite && $0 >= 0 && $0 <= 1_000_000 ? Int($0.rounded()) : nil },
               load: word(.load).flatMap { ["ok", "tight", "danger"].contains($0) ? $0 : nil },
               today: (try? c.decode(RoleState.Today.self, forKey: .today)) ?? RoleState.Today(stops: 0, refusals: 0, blocks: 0),
-              rulesErrors: count(try? c.decode(Int.self, forKey: .rulesErrors)))
+              rulesErrors: count(try? c.decode(Int.self, forKey: .rulesErrors)), signedOut: (try? c.decode(Bool.self, forKey: .signedOut)) ?? false,
+              needsYou: count(try? c.decode(Int.self, forKey: .needsYou)))
   }
 }
 

@@ -7,6 +7,8 @@ import contextlib
 import datetime as dt
 import io
 import json
+import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -117,12 +119,12 @@ def make_db(path, with_zstd=True):
         ev(sid, when, {'role': 'custom', 'customType': 'openclaw.nested-tool.v1', 'content': '', 'timestamp': ms(when),
                        'details': {'toolName': 'message', 'input': {'action': 'send', 'target': target, 'message': text}}})
 
-    user('s-xe', '2026-10-24T18:04:53', '看到你的新视频太高兴了！！三连关注了', X)
+    user('s-xe', '2026-10-24T18:04:53', '你发视频了我为你开心！！三连关注了', X)
     user('s-xe', '2026-10-24T18:04:59', '回去给你提供灵感', X, steer=True)
     her('s-xe', '2026-10-24T18:05:10', '啊啊谢谢你！你是我第一个三连的观众')
     send('s-xe', '2026-10-24T18:06:00', '小禾刚才给我三连了', G)
     user('s-xe', '2026-10-24T19:00:00', '控制台里随手一问', 'gateway-owner', owner=True, channel=None)
-    user('s-main', '2026-10-24T17:38:48', '下一步你打算做什么', G, owner=True)
+    user('s-main', '2026-10-24T17:38:48', '接下来你准备怎么做', G, owner=True)
     user('s-main', '2026-10-24T17:40:00', '[感官] 有新动静', None, owner=True, channel=None)
     user('s-main', '2026-10-24T17:41:00', '[OpenClaw heartbeat] ping', None, channel='whatsapp')
     her('s-main', '2026-10-24T17:41:30', 'NO_REPLY')
@@ -239,7 +241,7 @@ class TestBuild(Base):
         self.assertIn('捕获覆盖率', lines[2])
         self.assertIn('不再算（Honcho 10-31 关了', lines[2])      # Honcho 关了：不再去连它
         conv = md.split('## 1b.')[0]
-        self.assertIn('[10-24 18:04] 小禾：看到你的新视频太高兴了！！三连关注了', conv)   # 连发的第一条
+        self.assertIn('[10-24 18:04] 小禾：你发视频了我为你开心！！三连关注了', conv)   # 连发的第一条
         self.assertIn('回去给你提供灵感', conv)
         self.assertIn('我：啊啊谢谢你', conv)
         self.assertNotIn('secret thoughts', md)                  # thinking 不算她说的话
@@ -253,7 +255,7 @@ class TestBuild(Base):
         gav = conv.split('### 和laolin')[1].split('### 和小禾')[0]
         self.assertIn('我：小禾刚才给我三连了', gav)               # 在小禾会话里发给 laolin 的，算进和 laolin 的对话
         self.assertIn('我：我先去看漫画', gav)
-        self.assertIn('[10-24 17:38] laolin：下一步你打算做什么', gav)
+        self.assertIn('[10-24 17:38] laolin：接下来你准备怎么做', gav)
         self.assertEqual(gav.count('早上好，视频今天发吗'), 1)       # transcript 和压缩存档重复的只留一条
         self.assertIn('第二行：记得先给我看', gav)
         self.assertIn('[10-24 09:15] 我：稿子在这', gav)
@@ -929,3 +931,69 @@ class TestPromptFolds(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestPhoneCall(unittest.TestCase):
+    """11-25：电话里的一通在夜里材料里——他说的、她说的（播出去的）在第 1 节和他的对话里，标明电话和哪一通；挂断、递活、被打断
+    那几条在她做事那一节，标同一通；测试电话不进。被压着又撤回的话 HH 本来就不记，库里没有。
+    设了 HH_NIGHT_SAMPLE 就把拼出来的两节写到那个文件（给 CEO 看的样例）。"""
+
+    def setUp(self):
+        import hh_messages
+        self.M, self.db_was = hh_messages, hh_messages.DB
+        self.tmp = Path(tempfile.mkdtemp())
+        make_ws(self.tmp)
+        self.people = S.People(reg={k: v for k, v in json.loads((self.tmp / 'memory/people/registry.json').read_text()).items()
+                                    if not k.startswith('_')})
+        self.db = str(self.tmp / 'hh.db')
+        hh_messages.DB = self.db
+        c = sqlite3.connect(self.db)
+        c.execute('CREATE TABLE central (seq INTEGER PRIMARY KEY, ts INTEGER, epoch INTEGER, src TEXT, kind TEXT, text TEXT, tokens INTEGER, meta TEXT)')
+        c.execute('CREATE TABLE blocks (id INTEGER PRIMARY KEY, epoch INTEGER, created INTEGER, text TEXT, tokens INTEGER, cleared INTEGER)')
+        call, test = ms('2026-10-30 10:00'), ms('2026-10-30 11:00')
+        voice = {'from': 'laolin', 'tag': '语音', 'voice': True}
+        rows = [
+            (ms('2026-10-30 09:00'), '外界', 'input', '早，今天视频发吗', {'from': 'laolin', 'human': True, 'channel': 'whatsapp'}),
+            (call + 5000, 'speech', 'say', '喂，在呢', {'call': call}),
+            (call + 9000, '外界', 'input', '帮我记一下明天下午三点去拿快递', {**voice, 'call': call}),
+            (call + 12000, 'speech', 'say', '好，明天下午三点，记下了', {'call': call}),
+            (call + 15000, 'speech', 'note', '（刚才那句只念到「好，」就被打断了）', {'cut': True, 'call': call}),
+            (call + 20000, '外界', 'input', '再帮我查查快递到哪了', {**voice, 'call': call}),
+            (call + 22000, 'speech', 'note', '递活给主线：查快递到哪了', {'handoff': True, 'urgent': False, 'call': call}),
+            (call + 23000, 'speech', 'say', '好 我去看看', {'call': call, 'filler': True}),
+            (call + 120000, 'speech', 'note', '打了 2 分钟电话，说了 2 句', {'call': call, 'why': 'bye'}),
+            (test + 1000, '外界', 'input', '测试一下声音', {'from': '测试', 'voice': True, 'call': test, 'test': True}),
+            (test + 3000, 'speech', 'say', '听得到', {'call': test, 'test': True}),
+        ]
+        for i, (ts, src, kind, text, meta) in enumerate(rows):
+            c.execute('INSERT INTO central VALUES (?,?,?,?,?,?,?,?)', (i + 1, ts, 1, src, kind, text, 10, json.dumps(meta, ensure_ascii=False)))
+        c.commit()
+        c.close()
+
+    def tearDown(self):
+        self.M.DB = self.db_was
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_call_in_the_material(self):
+        start, end = S.bounds(dt.date(2026, 10, 30))
+        stats = {'missing': []}
+        talk = S.render_conversations(self.people, S.hh_entries(self.people, start, end, stats), [])
+        rows, _ = S.hh_rows(start, end, db=self.db)
+        work = S.hh_work(rows)
+        if os.environ.get('HH_NIGHT_SAMPLE'):
+            Path(os.environ['HH_NIGHT_SAMPLE']).write_text(f'# 第 1 节（对话）\n\n{talk}\n\n# 她做的事（HH）\n\n{work}\n', encoding='utf-8')
+        phone = S.say('digestOnPhone', call='10:00')
+        him, me = self.people.name('laolin') + phone, S.say('digestMe') + phone
+        for said in ('帮我记一下明天下午三点去拿快递', '再帮我查查快递到哪了'):
+            self.assertRegex(talk, rf'{re.escape(him)}\S*\s*[:：]?\s*「?{re.escape(said)}', '他在电话里说的，在和他的对话里，标明电话、哪一通')
+        for said in ('喂，在呢', '好，明天下午三点，记下了', '好 我去看看'):
+            self.assertIn(said, talk)
+            self.assertNotIn(said, work, '她在电话里说的只在第 1 节')
+        self.assertIn(me, talk)
+        self.assertIn('早，今天视频发吗', talk)
+        self.assertNotRegex(talk, rf'{re.escape(phone)}[^\n]*早，今天视频发吗', '文字消息不标电话')
+        for note in ('打了 2 分钟电话', '递活给主线', '只念到「好，」'):
+            self.assertRegex(work, rf'{re.escape(me)}[^\n]*{re.escape(note)}', '挂断、递活、被打断：她做事那一节，同一通')
+        for gone in ('测试一下声音', '听得到'):
+            self.assertNotIn(gone, talk + work, '测试电话不进')
+        self.assertEqual(stats['missing'], [])

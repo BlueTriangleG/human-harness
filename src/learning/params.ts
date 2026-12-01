@@ -53,6 +53,8 @@ export const PARAMS: Record<string, ParamDef> = {
   "assoc.carryCos": { def: 1.01, min: 0.5, max: 1.01, step: 0.02, desc: () => L.params.descAssocCarryCos, owner: "assoc" },
   "assoc.carryDays": { def: 7, min: 1, max: 30, step: 1, desc: () => L.params.descAssocCarryDays, owner: "assoc" },
   "assoc.carryMax": { def: 3, min: 0, max: 8, step: 1, desc: () => L.params.descAssocCarryMax, owner: "assoc" },
+  // #0116 开工时钉在最前的开工页后面，跟着列它提到的页的封面，最多这么多页
+  "assoc.pinLinks": { def: 5, min: 0, max: 30, step: 1, desc: () => L.params.descAssocPinLinks, owner: "assoc" },
   "assoc.hitsPerPage": { def: 2, min: 1, max: 5, step: 1, desc: () => L.params.descAssocHitsPerPage, owner: "assoc" },
   "assoc.remountTokens": { def: null, min: 0, max: 300_000, step: 10_000, desc: () => L.params.descAssocRemountTokens, owner: "assoc" },
   // 11-04 拿 1053 处人标的「话题×强教训」试问法：动作型教训多问一句「这一步就要做吗」，过 0.2 才算，噪音 16% → 7%、有用的几乎不丢
@@ -68,9 +70,14 @@ export const PARAMS: Record<string, ParamDef> = {
   "links.coGapMin": { def: 60, min: 5, max: 1440, step: 5, desc: () => L.params.descLinksCoGapMin, owner: "layers" },
   // 干活时联想（brain.midwork）：只按花费和延迟调，又犯太稀量不出效果
   "midwork.minMin": { def: 2, min: 1, max: 30, step: 1, desc: () => L.params.descMidworkMinMin, owner: "midwork" },
-  "midwork.everyMin": { def: 5, min: 2, max: 60, step: 1, desc: () => L.params.descMidworkEveryMin, owner: "midwork" },
-  "midwork.everyTools": { def: 8, min: 2, max: 40, step: 2, desc: () => L.params.descMidworkEveryTools, owner: "midwork" },
+  "midwork.everyMin": { def: 15, min: 2, max: 60, step: 1, desc: () => L.params.descMidworkEveryMin, owner: "midwork", tunerMin: 15 },
+  "midwork.everyTools": { def: 20, min: 2, max: 40, step: 2, desc: () => L.params.descMidworkEveryTools, owner: "midwork" },
   "midwork.unreadTools": { def: 6, min: 2, max: 30, step: 2, desc: () => L.params.descMidworkUnreadTools, owner: "midwork" },
+  // mid-work association brings up less (11-25, DESIGN-lesson-guard v2 §1): pages that would show only their name, and pages
+  // brought up again and again but never opened, stay out; it also comes round less often (everyMin / everyTools above, 5 / 8 before)
+  "midwork.coverOnly": { def: 0, min: 0, max: 1, step: 1, desc: () => L.params.descMidworkCoverOnly, owner: "midwork" },
+  "midwork.coldDays": { def: 7, min: 0, max: 30, step: 1, desc: () => L.params.descMidworkColdDays, owner: "midwork" },
+  "midwork.coldMounts": { def: 3, min: 1, max: 20, step: 1, desc: () => L.params.descMidworkColdMounts, owner: "midwork" },
   // 交给主人之前（brain.handoverCheck）
   "handover.minChars": { def: 200, min: 50, max: 2000, step: 50, desc: () => L.params.descHandoverMinChars, owner: "handover" },
   "handover.burstChars": { def: 400, min: 100, max: 4000, step: 100, desc: () => L.params.descHandoverBurstChars, owner: "handover" },

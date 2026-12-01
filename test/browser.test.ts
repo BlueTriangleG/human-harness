@@ -1,7 +1,7 @@
 // 她自己的 Chrome：HH 直接开、直接连（不走 openclaw browser 命令行）；hh send 直接连网关发。
 // 浏览器的测试开一个无头 Chrome（临时用户资料、临时端口），不碰她真的那个；机器上没有 Chrome 就跳过。
 import { TEST_LANG, TEST_NAMES } from "./names.ts";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -11,13 +11,19 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { Chrome, evalSource, psLines } from "../src/browser/chrome.ts";
-import { P, setLang } from "../src/lang/index.ts";
+import { B, P, setLang } from "../src/lang/index.ts";
 import { browserTool } from "../src/tools/browser.ts";
 import type { ToolContext } from "../src/tools/hhtools.ts";
 import { regionSpecs } from "../src/regions/specs.ts";
 import { loadConfig } from "../src/config.ts";
 import { sendCommand } from "../src/cli-direct.ts";
 import { testConfig } from "./helpers.ts";
+
+// every real Chrome this file starts: stopped at the end even if its test timed out (a timed-out test never reaches its finally;
+// its Chrome kept the file, and the heavy lock, for two hours on 11-26)
+const started: Chrome[] = [];
+const track = (c: Chrome): Chrome => (started.push(c), c);
+after(async () => { for (const c of started) await c.stop().catch(() => {}); });
 
 const CHROME = loadConfig().browser.chrome;
 const noChrome = !existsSync(CHROME) && "这台机器上没有 Chrome";
@@ -62,7 +68,7 @@ test("浏览器：开页、看结构、按 ref 点、输入、跑 JS、截图、
     <input placeholder="名字" id="name"><input type="file" id="f">
     <script>setTimeout(() => { const p = document.createElement('p'); p.textContent = '加载完了'; document.body.append(p); }, 300)</script>`);
   writeFileSync(join(dir, "up.txt"), "x");
-  const chrome = new Chrome({ chrome: CHROME, userDataDir: join(dir, "profile"), port: 19000 + Math.floor(Math.random() * 500), shotsDir: join(dir, "shots"), headless: true });
+  const chrome = track(new Chrome({ chrome: CHROME, mockKeychain: true, userDataDir: join(dir, "profile"), port: 19000 + Math.floor(Math.random() * 500), shotsDir: join(dir, "shots"), headless: true }));
   const ctx = (regionId: string) => ({ regionId, browser: chrome }) as unknown as ToolContext;
   const main = browserTool(ctx("main")).handler;
   const side = browserTool(ctx("side-1")).handler;
@@ -120,7 +126,7 @@ test("拿 cookie（B站 插件同步登录用）：浏览器没开就临时开�
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
   const dir = tmpDir("hh-browser-");
-  const chrome = new Chrome({ chrome: CHROME, userDataDir: join(dir, "profile"), port: 19500 + Math.floor(Math.random() * 400), shotsDir: dir, headless: true });
+  const chrome = track(new Chrome({ chrome: CHROME, mockKeychain: true, userDataDir: join(dir, "profile"), port: 19500 + Math.floor(Math.random() * 400), shotsDir: dir, headless: true }));
   try {
     const cookies = await chrome.cookies(url);
     assert.deepEqual(cookies.map((c) => [c.name, c.value]), [["SESSDATA", "abc"]]);
@@ -134,7 +140,7 @@ test("拿 cookie（B站 插件同步登录用）：浏览器没开就临时开�
 test("Chrome 开着但一个页面都没有（Mac 上关了最后一个窗口）：先开个空白页再连（11-01 线上连不上就是这样）", { skip: noChrome, timeout: 60_000 }, async () => {
   const dir = tmpDir("hh-browser-");
   const port = 19900 + Math.floor(Math.random() * 90);
-  const chrome = new Chrome({ chrome: CHROME, userDataDir: join(dir, "profile"), port, shotsDir: dir, headless: true });
+  const chrome = track(new Chrome({ chrome: CHROME, mockKeychain: true, userDataDir: join(dir, "profile"), port, shotsDir: dir, headless: true }));
   try {
     await chrome.connect();
     const again = new Chrome({ ...chrome.o });   // 换一个新连接（像 hhd 重启过）
@@ -303,5 +309,22 @@ test("connect(): when the guard refuses right after our own launch, the Chrome w
     // 断言挂了也别让假程序（sleep 60）留着
     try { process.kill(Number(readFileSync(pidFile, "utf8").trim())); } catch { /* 已经没了，或没写出来 */ }
     server.closeAllConnections(); server.close();
+  }
+});
+
+// 11-26: reading cookies waits on this Mac's keychain for the cookie key, and after a reboot that waits for a person: the read
+// is given up at cookiesTimeoutMs with a line she can read, and the tab and the Chrome it opened for the read are closed
+test("chrome: a cookie read that never answers is given up at cookiesTimeoutMs; what it opened is closed, even when closing the tab does not answer either", async () => {
+  for (const tabAnswers of [true, false]) {
+    const dir = tmpDir("hh-cookies-");
+    const chrome = new Chrome({ chrome: "/x", userDataDir: join(dir, "profile"), shotsDir: dir, cookiesTimeoutMs: 1_000 });
+    let closed = 0, stopped = 0;
+    const close = (): Promise<void> => { closed += 1; return tabAnswers ? Promise.resolve() : new Promise(() => {}); };
+    const context = { newPage: async () => ({ goto: async () => null, close }), cookies: () => new Promise(() => {}) };
+    Object.assign(chrome, { connect: async () => ({ context, started: true }), stop: async () => { stopped += 1; return true; } });
+    const t0 = Date.now();
+    await assert.rejects(chrome.cookies("https://www.bilibili.com/"), { message: B.chrome.cookiesKeychain(1) });
+    assert.ok(Date.now() - t0 < 8_000, `back within the page's 3 s, the 1 s limit and at most 2 s for the tab (tab answers: ${tabAnswers})`);
+    assert.deepEqual([closed, stopped], [1, 1], `the tab asked to close, and the Chrome started for the read stopped (tab answers: ${tabAnswers})`);
   }
 });

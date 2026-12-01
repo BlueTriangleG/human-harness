@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { peopleRequest, gateRequest, sleepRequest, UsageError } from "./control.ts";
 import type { Request } from "./control.ts";
 import { REPLAY_CONFIRM } from "./sleep/stopped.ts";
+import { speechRequest } from "./speech/cli.ts";
 import { B, S } from "./lang/index.ts";
 
 /** 用法：cli.ts 开头那段注释（只这一份，改命令时一起改） */
@@ -62,6 +63,7 @@ export function parse(argv: string[], o: { interactive?: boolean; owner?: () => 
       return { cmd: "tell", from, text };
     }
     case "wake": return { cmd: "wake", region: rest[0] ?? "main", text: rest.slice(1).join(" ") };
+    case "speech": return speechRequest(rest);
     case "events": return { cmd: "events", n: rest[0] ? Number(rest[0]) : 30 };
     case "sleep": {
       const req = sleepRequest(rest);

@@ -38,6 +38,6 @@ export default defineModule({
     const r = await m.run("scripts/sticker.py", ["stats"], { timeoutMs: 20_000 });
     if (r.code !== 0 || r.timedOut) return [{ status: "broken", text: (r.stderr.trim() || r.stdout.trim()).split("\n").slice(-3).join("\n") }];
     const s = JSON.parse(r.stdout) as { total: number; inbox: number };
-    return [{ status: s.total ? "ok" : "setup", text: `${s.total} stickers, ${s.inbox} waiting in the inbox` }];
+    return [{ status: s.total ? "ok" : "setup", text: m.text("count", { total: s.total, inbox: s.inbox }) }];
   },
 });

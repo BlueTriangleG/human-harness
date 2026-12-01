@@ -10,5 +10,5 @@ export default defineModule({
   summary: "the computer tool: the Mac's screen, mouse and keyboard, through OpenClaw.app (HH's own, src/tools/computer.ts)",
   required: true,
   requires: { setup: ["OpenClaw.app installed, with Screen Recording and Accessibility allowed"] },
-  check: async () => [existsSync(APP) ? { status: "ok", text: `${APP} is there` } : { status: "setup", text: `install ${APP} and allow it Screen Recording and Accessibility` }],
+  check: async (m) => [existsSync(APP) ? { status: "ok", text: m.text("there", { app: APP }) } : { status: "setup", text: m.text("missing", { app: APP }) }],
 });

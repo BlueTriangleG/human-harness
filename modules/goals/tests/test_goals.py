@@ -134,6 +134,15 @@ class Goals(unittest.TestCase):
         self.assertIn("今日：", b)
         self.assertIn("梦想：g1 梦", b)
 
+    def test_today_for_the_reflection(self):
+        self.assertEqual(run("today", G.today())[1].strip(), "目标：这天没有定")
+        self.add("today", "剪完第五集")
+        self.add("today", "回编辑")
+        run("done", "g1", "剪完了")
+        code, out = run("today", G.today())
+        self.assertEqual((code, out.strip().split("\n")), (0, ["目标 ✓ 剪完第五集", "目标 · 回编辑"]))
+        self.assertEqual(run("today", "2000-01-01")[1].strip(), "目标：这天没有定")
+
     def test_topic(self):
         code, out = run("topic", "add", "today", "写", "周报", "--why", "周一要交", "--done-when", "发出去")
         self.assertEqual(json.loads(out), {"title": "写 周报", "why": "周一要交"})

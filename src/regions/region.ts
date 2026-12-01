@@ -7,7 +7,7 @@
 import type { RegionSpec } from "./specs.ts";
 import type { KernelDriver, KernelSession, KernelEvent, SessionSpec, ToolDef, Priority, Usage, ForkResult, TurnTotal } from "../kernel/types.ts";
 import type { CentralMemory, Entry, Labeler, SeqGap } from "../memory/central.ts";
-import { renderMemory, unsentMark, visibleTo } from "../memory/central.ts";
+import { renderMemory, speechKeeps, unsentMark, visibleTo } from "../memory/central.ts";
 import type { TimeMarks } from "../memory/central.ts";
 import type { PromptFolds } from "../memory/folds.ts";
 import { estimateTokens } from "../memory/tokens.ts";
@@ -26,6 +26,9 @@ export class SessionOpenError extends Error {
     this.reason = reason;
   }
 }
+
+/** 跟主线同一个起点时开场经历的上限（token，#0099 第 3 步） */
+const INTRO_FROM_MAIN_TOKENS = 300_000;
 
 export interface RegionDeps {
   driver: KernelDriver;
@@ -59,6 +62,10 @@ export interface RegionDeps {
   sleptThrough?: () => (SeqGap & { note?: string; wakePage?: boolean }) | null;
   /** 整页带上时渲染后最多多少（估算 token），超了从最早的开始舍 */
   restartPageTokens?: number;
+  /** 这一轮到现在真说出去了几段（电话那一路交给配音的；内核拒了以后据此换不换退路模型） */
+  spokenCount?: () => number;
+  /** 开场的经历从这一条起（spec.introFromMain：主线当前会话开场的那条；主线没开给 null，照 tailTokens） */
+  introFrom?: () => number | null;
   /** 新会话的第一条消息送出去以后：这个会话的前缀和那条消息原样给它（醒来那一页的开场存档用） */
   opened?: (prefix: string, text: string) => void;
   now: () => number;
@@ -94,6 +101,8 @@ export class Region {
    * 接在前面的睡前那段比 coveredFrom 早，中间舍掉的那截不在会话里（分叉压缩照 coveredFrom 补，照它点明这一页从哪条算起）
    */
   openedFrom = 1;
+  /** 开场在系统提示里时：那段经历的范围，第一轮开始时算进这一轮的输入 */
+  private introInTurn: [number, number] | null = null;
   private readonly self: ReadonlySet<string>;
   private says: string[] = [];
   usage: Usage = ZERO;
@@ -167,12 +176,22 @@ export class Region {
   /** 这个会话里上一次标的时间（隔半小时以上才再标） */
   private marks: TimeMarks = { last: null };
 
-  /** 视角：下意识看压缩的；几个主意识之间想的、说的、动作原样，工具结果折成一行；其余全量 */
-  private view(): { maxItemChars: number; timezone: string; mode: "full" | "sync" | "fold"; marks: TimeMarks; viewer: string; thinkChars?: number; folds?: PromptFolds } {
+  /**
+   * 视角：下意识看压缩的；几个主意识之间想的、说的、动作原样，工具结果折成一行；其余全量。
+   * 快脑（speech）也看压缩的、主线的「想」原样（#0099 第 8 步，主人 11-23）：原来看全量，主线的工具调用和结果占了它每句读进去的
+   * 约 49 万里的 82%；说的、听到的、记下的、她自己的工具（done_with、message…）照原样，别的工具一行带编号、要细节 recall。
+   * 人格、压缩过的那几页、中期、账本都在前缀里，跟视角无关
+   */
+  private view(): { maxItemChars: number; timezone: string; mode: "full" | "sync" | "fold"; marks: TimeMarks; viewer: string; thinkChars?: number; folds?: PromptFolds; fullFor?: string; keepWhole?: (e: Entry) => boolean; recall?: boolean } {
     const role = this.spec.role;
-    const mode = role === "perception" || role === "deep" ? "fold" : role === "main" || role === "side" ? "sync" : "full";
+    const mode = role === "perception" || role === "deep" || role === "speech" ? "fold" : role === "main" || role === "side" ? "sync" : "full";
     const { syncThinkChars, ...render } = this.deps.render;
-    return { ...render, mode, marks: this.marks, viewer: this.id, ...(role === "main" && syncThinkChars ? { thinkChars: syncThinkChars } : {}) };
+    return {
+      ...render, mode, marks: this.marks, viewer: this.id,
+      ...(role === "main" && syncThinkChars ? { thinkChars: syncThinkChars } : {}),
+      ...(role === "speech" ? { fullFor: "main", keepWhole: speechKeeps } : {}),
+      ...(mode === "fold" && !this.spec.tools.includes("recall") ? { recall: false } : {}),
+    };
   }
 
   /** 把别人的新记录渲染出来，并推进游标。这个会话里记忆的抬头说明过一次以后，后面的只带一句短的 */
@@ -206,12 +225,17 @@ export class Region {
     if (this.session && !this.session.dead) return this.session;
     if (this.session?.dead) this.deps.log.warn("session dead, reopening", { region: this.id });
     let opened: KernelSession | null = null;
+    // 开场放进系统提示（spec.introInSystem）：会话一开就定下，第一句话就只是那句话（来电时就能预热）
+    const systemTail = this.spec.introInSystem ? this.intro(true) : undefined;
+    const introRange: [number, number] = [this.openedFrom - 1, this.cursor];
     const spec: SessionSpec = {
       id: this.spec.id,
       model: this.deps.model,
       ...(this.deps.fallbackModel ? { fallbackModel: this.deps.fallbackModel } : {}),
+      ...(this.spec.fallbackNote ? { fallbackNote: this.spec.fallbackNote } : {}),
       log: (msg, fields) => this.deps.log.info(msg, { region: this.id, ...fields }),
       systemAppend: this.deps.prefix(),
+      ...(systemTail ? { systemTail } : {}),
       cwd: this.deps.cwd,
       permissionMode: this.deps.permissionMode,
       tools: this.deps.tools,
@@ -223,6 +247,7 @@ export class Region {
       hooks: {
         afterTool: () => [this.deltaInTurn(), this.deps.afterToolNote?.()].filter(Boolean).join("\n\n") || undefined,
         beforeTool: (tool, input) => outletDecision(this.spec, tool, input) ?? this.deps.guard?.(tool, input),
+        ...(this.deps.spokenCount ? { spokenCount: this.deps.spokenCount } : {}),
       },
       onEvent: (ev) => {
         if (opened !== this.session) return;   // 旧会话的事件：丢掉
@@ -240,7 +265,8 @@ export class Region {
     this.session = opened;
     this.inTurn = [];
     this.openedPrefix = spec.systemAppend;
-    this.needsIntro = true;
+    this.needsIntro = systemTail === undefined;
+    this.introInTurn = systemTail === undefined ? null : introRange;
     this.explained = false;
     this.usage = ZERO;
     this.deps.log.info("open", { region: this.id, generation: this.generation });
@@ -281,6 +307,15 @@ export class Region {
       noteBefore(seen);
       return seen;
     };
+    const from = this.spec.introFromMain ? this.deps.introFrom?.() ?? null : null;
+    if (from !== null) {
+      // 跟主线当前会话同一个起点（#0099 第 3 步）：上限 INTRO_FROM_MAIN_TOKENS，超过从最早的舍
+      const seen = visibleTo(this.deps.central.since(from - 1), this.id);
+      if (seen.length) this.coveredFrom = this.openedFrom = Math.min(...seen.map((e) => e.seq));
+      const kept = this.wholePage(seen, INTRO_FROM_MAIN_TOKENS);
+      if (kept.length < seen.length) this.deps.log.info("intro from main trimmed", { region: this.id, dropped: seen.length - kept.length });
+      return kept;
+    }
     if (rotated || this.spec.role !== "main" || !this.deps.pageSoFar) return tail();
     const page = visibleTo(this.deps.pageSoFar(), this.id);
     if (page.reduce((n, e) => n + e.tokens, 0) <= this.deps.tailTokens) return tail();
@@ -295,8 +330,8 @@ export class Region {
   }
 
   /** 整页带上（主线刚启动、会话断了重开）：渲染后超过上限就从最早的开始舍 */
-  private wholePage(page: Entry[]): Entry[] {
-    const cap = this.deps.restartPageTokens ?? 150_000;
+  private wholePage(page: Entry[], limit?: number): Entry[] {
+    const cap = limit ?? this.deps.restartPageTokens ?? 150_000;
     const size = (from: number): number => estimateTokens(renderMemory(page.slice(from), this.deps.labeler, { ...this.view(), marks: { last: null } }));
     if (size(0) <= cap) { if (page.length) this.coveredFrom = this.openedFrom = page[0]!.seq; return page; }
     let hi = page.length - 1;
@@ -336,6 +371,7 @@ export class Region {
     } else if (opts.raw) {
       this.cursor = this.deps.central.lastSeq();
     } else {
+      if (this.introInTurn) { this.inTurn.push(this.introInTurn); this.introInTurn = null; }   // 系统提示里那段开场也算这第一轮的输入
       // 不忙：这条开一轮，带的记录算这一轮的；忙：排进内核等着，不知道哪一轮轮到，不算
       const d = s.busy ? this.delta() : this.deltaInTurn();
       if (d) parts.push(d);
@@ -367,6 +403,13 @@ export class Region {
 
   /** 内核这一轮还没报出去的用量（会话没开、驱动不支持给 null） */
   inFlight(): TurnTotal | null { return this.session?.inFlight?.() ?? null; }
+
+  /** 预热（#0099 第 3 步）：会话没开就先开起来，再让内核按下一轮的样子写一次缓存；内核不支持、开不起来给 null */
+  async prewarm(): Promise<{ input: number; cacheRead: number; cacheWrite: number; output: number } | null> {
+    let s: KernelSession;
+    try { s = this.ensureOpen(); } catch (e) { if (e instanceof SessionOpenError) return null; throw e; }
+    return s.warm ? s.warm() : null;
+  }
 
   /** 换班：关掉旧会话；下次 wake 时用新前缀重开 */
   async rotate(): Promise<void> {

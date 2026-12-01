@@ -41,7 +41,7 @@ export class Claims {
 /** 唯一出口：返回拒绝理由，或者 undefined = 放行 */
 export function outletDecision(spec: RegionSpec, tool: string, input: unknown): string | undefined {
   if (tool !== "message") return undefined;
-  if (spec.outlet === "full") return undefined;
+  if (spec.outlet === "full" || spec.outlet === "message") return undefined;
   if (spec.outlet === "short") {
     const text = typeof (input as { message?: unknown })?.message === "string" ? (input as { message: string }).message : "";
     return text.length <= SHORT_REPLY_MAX

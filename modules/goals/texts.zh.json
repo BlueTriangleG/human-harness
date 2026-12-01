@@ -91,5 +91,7 @@
   "blockNeedsReason": "要写卡在哪",
   "senseNote.goals": "目标太久没进展或过期了",
   "wizardTitle": "目标",
-  "wizardAbout": "自己定目标，从梦想到今天的事，自己追。"
+  "wizardAbout": "自己定目标，从梦想到今天的事，自己追。",
+  "todayLine": "目标 {mark} {title}",
+  "todayNone": "目标：这天没有定"
 }

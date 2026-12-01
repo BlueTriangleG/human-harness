@@ -61,6 +61,8 @@ enum Words {
   static var makeAfter: String { Lang.t("makeAfter") }
   static func trouble(_ name: String, _ t: RoleState.Today) -> String { Lang.t("trouble", ["name": name, "stops": "\(t.stops)", "refusals": "\(t.refusals)"]) }
   static func down(_ name: String) -> String { Lang.t("down", ["name": name]) }
+  static func signedOut(_ name: String) -> String { Lang.t("signedOut", ["name": name]) }
+  static var needsYou: String { Lang.t("needsYou") }
 }
 
 extension RoleState.Kind {
@@ -87,7 +89,7 @@ final class MachineModel: ObservableObject {
   private var wizardRun: Process?
   private let pairing = Pairing()
   private var paired = Set<Int>()
-  private var seen: [Int: (Int, Bool)] = [:]
+  private var seen: [Int: (Int, Bool, Bool)] = [:]
   private var started = false
 
   func start() {
@@ -109,13 +111,20 @@ final class MachineModel: ObservableObject {
     checked = true
   }
 
-  /** a notification when a role's trouble today grows, or its console stops answering */
+  /** a notification when a role's trouble today grows, its console stops answering, or its Claude login stops working
+   *  (once, when that starts, or when Human first sees a role already signed out) */
   private func note(_ r: RoleState) {
     let n = r.today.stops + r.today.refusals
-    defer { seen[r.port] = (n, r.up) }
-    guard let (before, wasUp) = seen[r.port] else { return }
+    defer { seen[r.port] = (n, r.up, r.signedOut) }
+    let last = seen[r.port]
+    if r.signedOut && !(last?.2 ?? false) { post(r, Words.signedOut(r.name)) }
+    guard let (before, wasUp, _) = last else { return }
     let body = !r.up && wasUp ? Words.down(r.name) : n > before ? Words.trouble(r.name, r.today) : nil
     guard let body else { return }
+    post(r, body)
+  }
+
+  private func post(_ r: RoleState, _ body: String) {
     let c = UNMutableNotificationContent()
     c.title = "Human"
     c.body = body
@@ -195,6 +204,15 @@ func dotsImage(_ roles: [RoleState]) -> NSImage {
   return img
 }
 
+/** a role's line in the menu: its state, quota and load, and whether it needs its owner */
+func menuLine(_ r: RoleState) -> String {
+  var parts = ["● \(r.name)", Words.state(r.kind)]
+  if let q = r.quota { parts.append("\(Words.quota) \(q)%") }
+  if let l = r.load { parts.append("\(Words.loadWord) \(Words.load(l))") }
+  if r.needsYou { parts.append(Words.needsYou) }
+  return parts.joined(separator: " · ")
+}
+
 /** what the menu shows: a line per role (state, quota, load), what it has on hand; the windows; at login */
 struct MenuContent: View {
   @ObservedObject var model: MachineModel
@@ -203,8 +221,7 @@ struct MenuContent: View {
   var body: some View {
     if model.roles.isEmpty { Text(Words.noConsole) }
     ForEach(model.roles, id: \.port) { r in   // one console per port; two roles may share an id
-      Text("● \(r.name) · \(Words.state(r.kind))" + (r.quota.map { " · \(Words.quota) \($0)%" } ?? "") + (r.load.map { " · \(Words.loadWord) \(Words.load($0))" } ?? ""))
-        .foregroundStyle(Color(nsColor: r.kind.color))
+      Text(menuLine(r)).foregroundStyle(Color(nsColor: r.kind.color))
     }
     Divider()
     Button(Words.openWindow) { open(false) }

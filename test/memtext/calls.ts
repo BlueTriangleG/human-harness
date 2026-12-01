@@ -23,7 +23,7 @@ import { likeKey, likeMatch, stripLikePrefix } from "../../src/memory/events/mem
 import type { EventMemory, WriteOp } from "../../src/memory/events/memory.ts";
 import { parseExam } from "../../src/memory/events/exam.ts";
 import type { ExamQuestion } from "../../src/memory/events/exam.ts";
-import { examQuestion, examRole } from "./direct.ts";
+import { examQuestion, examRole, speakerByName } from "./direct.ts";
 import { FixtureError, caught, createRegistry, makeNorm, renderAll as renderList, withEnv } from "../textpins/lib.ts";
 import type { Call, Rendered } from "../textpins/lib.ts";
 import { mock } from "node:test";
@@ -87,6 +87,8 @@ add("render full: with viewer helper-b its own report is whole and the others ar
 add("render full: without a viewer no helper report is cut by the helper rule", () => rm(sceneHelper, {}, 300));
 add("render full: every kind, an unsent say, an insight, act names, a system line", () => rm(sceneKinds, {}, 300));
 add("render full: a small item limit cuts items and says where the whole is", () => rm(sceneKinds, {}, 40));
+add("render full: a say the labeler gives a channel for reads as a note to whom (the phone, #0099 step 4); the other says are said", () =>
+  inWorld((w) => renderMemory(sceneKinds(w), Object.assign((s: string, e?: Entry) => label(s, e), { sayVia: (e: Entry) => (e.text.startsWith("老林") ? "（电话里跟 阿青 说）" : null) }), { maxItemChars: 300, timezone: TZ })));
 add("render full: seqs on every line", () => rm(sceneKinds, { seqs: true }, 300));
 add("render full: brief header", () => rm(sceneKinds, { brief: true }, 300));
 add("render full: brief header with seqs", () => rm(sceneInputs, { brief: true, seqs: true }, 150));
@@ -98,6 +100,7 @@ add("render full: an explicit full mode wins over the fold flag", () => rm(scene
 add("render fold: the fold flag", () => rm(sceneTools, { fold: true }, 400));
 add("render fold: the fold mode with seqs", () => rm(sceneTools, { mode: "fold", seqs: true }, 400));
 add("render fold: brief header", () => rm(sceneTools, { fold: true, brief: true }, 400));
+add("render fold: a region without recall is not told to recall the details (#0099 step 8)", () => rm(sceneTools, { mode: "fold", recall: false }, 400));
 add("render fold: kinds, an unsent say, an insight and a short result", () => rm(sceneKinds, { mode: "fold" }, 300));
 add("render fold: inputs are not folded", () => rm(sceneInputs, { fold: true }, 150));
 
@@ -176,6 +179,8 @@ const rc = (build: (r: Rows) => string[], o: Partial<RecallOpts> = {}): string =
 const WORD = "蓝莓果酱";
 
 add("recall search: every label of who (outside, a name, sent with a name, to only, neither, note, say, unsent say)", () => rc(() => ["search", WORD]));
+add("recall search: a say given a channel reads as a note to whom, an unsent one too (the phone, #0099 step 4); input, note and sent rows as before", () =>
+  rc(() => ["search", WORD], { sayVia: (src) => (src === "main" ? "（电话里跟 阿青 说）" : null) }));
 add("recall search: two words must both match", () => rc(() => ["search", `${WORD} 阿青`]));
 add("recall search: a limit", () => rc(() => ["search", WORD, "-n", "3"]));
 add("recall search: a limit from the options", () => rc(() => ["search", WORD], { limit: 2 }));
@@ -684,6 +689,7 @@ const exam = (raw: unknown): string => {
     return caught(e);
   }
 };
+add("speaker card: the line before the card of someone who @-ed her in a group and is only known by a display name", () => speakerByName("阿青"));
 add("exam: the role text the brain gives the exam session", () => examRole());
 add("exam: how a question is put", () => examQuestion(QUESTION));
 add("exam: a question with extra fields is put the same way", () => examQuestion({ id: "q2", q: "老林的刨子借给了谁？", answer: "小禾", source: "n00003" }));

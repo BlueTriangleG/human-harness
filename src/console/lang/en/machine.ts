@@ -20,4 +20,5 @@ export const machine: Strings<typeof zh> = {
   lockFree: "free",
   lockStale: "{who} (the process holding it is gone)",
   none: "none",
+  needsYou: "Needs you",
 };

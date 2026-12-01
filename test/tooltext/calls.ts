@@ -25,6 +25,7 @@ import { MEM_LIKE_TOOLS, MEM_READ_TOOLS, MEM_STORE_WRITERS, MEM_WRITE_TOOLS, mem
 import type { CheckCandidate, LearnNight } from "../../src/tools/memtools.ts";
 import { stickerDestination, stickerTool } from "../../src/tools/stickers.ts";
 import { browserTool } from "../../src/tools/browser.ts";
+import { speechTools } from "../../src/tools/speech.ts";
 import type { Chrome } from "../../src/browser/chrome.ts";
 import type { Page } from "playwright-core";
 import { GatewayError, GatewayUnsure } from "../../src/gateway/client.ts";
@@ -1611,5 +1612,20 @@ add("names: every variant builds exactly the tools listed for it, in the listed 
   if (bad.length) throw new FixtureError(`the tool name lists of calls.ts are out of date:\n${bad.map(([v, listed, built]) => `  ${v}: listed ${JSON.stringify(listed)}\n  ${" ".repeat(v.length)}  built  ${JSON.stringify(built)}`).join("\n")}`);
   return "ok";
 });
+
+// ---------- 电话那一路自己的两个工具（src/tools/speech.ts，#0099）：做什么由 src/speech/line.ts 定，这里换成记下收到了什么 ----------
+const speechDefs = (): ToolDef[] => speechTools({ handOff: (what, why, urgent) => `handOff ${JSON.stringify([what, why, urgent])}`, endCall: () => "endCall" });
+add("def speech/hand_off", () => defText(need(speechDefs(), "hand_off"), "speech"));
+add("def speech/end_call", () => defText(need(speechDefs(), "end_call"), "speech"));
+add("speech: hand_off with every argument", () => viaTool(need(speechDefs(), "hand_off"), { what: "查明天会不会下雨", why: "老林明天要出门", urgent: true }));
+add("speech: hand_off with what only", () => viaTool(need(speechDefs(), "hand_off"), { what: "定个明早八点的提醒" }));
+add("speech: hand_off without what is refused by zod", () => viaTool(need(speechDefs(), "hand_off"), { why: "没说做什么" }));
+add("speech: end_call", () => viaTool(need(speechDefs(), "end_call"), {}));
+// #0152: the fast recipe's and the runner's end_call takes a reason
+const speechReasonDefs = (): ToolDef[] => speechTools({ handOff: () => "handOff", endCall: (reason) => `endCall ${reason ?? "none"}`, reasons: ["bye", "done"] });
+add("def speech-reasons/end_call", () => defText(need(speechReasonDefs(), "end_call"), "speech-reasons"));
+add("speech: end_call with a reason", () => viaTool(need(speechReasonDefs(), "end_call"), { reason: "done" }));
+add("speech: end_call with no reason (bye)", () => viaTool(need(speechReasonDefs(), "end_call"), {}));
+add("speech: end_call with a reason that is not on the list is refused by zod", () => viaTool(need(speechReasonDefs(), "end_call"), { reason: "nuisance" }));
 
 export const CALLS: readonly Call[] = calls;

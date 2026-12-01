@@ -21,6 +21,23 @@ export const deliver = {
   attachmentLine: (path: string): string => `[attachment: ${path}]`,
 };
 
+// src/speech/line.ts: the phone line's own two tools (#0099)
+export const hand_off = {
+  description: "Hand what needs looking up, doing or real thought to yourself. When it is done it comes back to this call; if the call is over, it goes to them by WhatsApp.",
+  params: {
+    what: "What to do: their own words, and what you take them to mean",
+    why: "Why, or the background (may be left out)",
+    urgent: "true when they are waiting on the phone for the result",
+  },
+};
+
+export const end_call = {
+  description: "Hang up. Only when they clearly say goodbye.",
+  /** With a reason (#0152; only the fast recipe and a runner are given this one) */
+  describedWithReason: "Hang up, with a reason: bye = they said goodbye or that they are hanging up; done = what this call was for is done and you have said your closing line in this turn; nuisance = the other side is a nuisance, a sales call or a recording (only a call made for someone else may use it).",
+  params: { reason: "bye, done or nuisance" },
+};
+
 export const jot_down = {
   description: "Jot something down: a thought, a finding, a result you produced, something you want to tell someone. Whatever you note, you will remember.",
   params: {

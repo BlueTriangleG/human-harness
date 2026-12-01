@@ -11,7 +11,7 @@ import { z } from "zod";
 import { roleNames, type Config } from "../config.ts";
 import type { ToolDef } from "../kernel/types.ts";
 import type { Logger } from "../log.ts";
-import { B, DEFAULT_LANG } from "../lang/index.ts";
+import { B, DEFAULT_LANG, fromPack } from "../lang/index.ts";
 import { REGION_ROLES, type CommandResult, type ModuleContext, type ModuleHook, type ModuleSpec, type RegionRole, type RoleFacts } from "./api.ts";
 import { command, runScript } from "./command.ts";
 import type { SourceKind } from "../gate/sources.ts";
@@ -251,6 +251,15 @@ export class Modules {
     return this.loaded.filter((l) => l.guide).map((l) => `<guide module="${l.spec.name}">\n${l.guide}\n</guide>`).join("\n\n");
   }
 
+  /** Each loaded module's lines for the evening reflection's ledger of the day, in load order; a failure is logged and gives none */
+  async reflectLines(day: string): Promise<string[]> {
+    const parts = await Promise.all(this.loaded.map(({ spec, ctx }) => {
+      const h = spec.hooks?.reflect;
+      return h ? runHook({ timeoutMs: h.timeoutMs, run: (c) => h.run(c, day) }, ctx, "reflect") : "";
+    }));
+    return parts.flatMap((p) => p.split("\n").map((l) => l.trim()).filter(Boolean));
+  }
+
   /** Each loaded module's situation hook, bounded by its own time limit; a failure is logged and gives "" */
   situationHooks(): Array<{ name: string; run(): Promise<string> }> {
     return this.loaded.flatMap(({ spec, ctx }) => spec.hooks?.situation ? [{ name: spec.name, run: () => runHook(spec.hooks!.situation!, ctx, "situation") }] : []);
@@ -291,11 +300,24 @@ export function inLang(cfg: Config, dir: string, name: string): string {
   return existsSync(own) ? own : join(dir, name);
 }
 
-/** A module's context. binDirs is a getter's source: the loaded set is known only after every context is made */
+/**
+ * A module's sentences in a language: texts.<lang>.json over texts.json in its directory, each {name} filled from vars; a
+ * key neither has comes back as it is (seen, not hidden)
+ */
+export function moduleText(dir: string, lang: string): ModuleContext["text"] {
+  const read = (f: string): Record<string, string> => { try { return JSON.parse(readFileSync(join(dir, f), "utf8")) as Record<string, string>; } catch { return {}; } };
+  let texts: Record<string, string> | null = null;
+  return (key, vars = {}) => {
+    texts ??= { ...read("texts.json"), ...read(`texts.${lang}.json`) };
+    return (texts[key] ?? key).replace(/\{(\w+)\}/g, (all, k: string) => (k in vars ? String(vars[k]) : all));
+  };
+}
+
+/** A module's context. binDirs is a getter's source: the loaded set is known only after every context is made; lang: the language its sentences are in (the role's; a page shows them in its viewer's) */
 /** How a module's script is run: for real (runScript), or by the parity world's recording runner */
 export type ScriptRunner = typeof runScript;
 
-export function contextOf(cfg: Config, spec: ModuleSpec, dir: string, config: Record<string, unknown>, binDirs: () => readonly string[], log?: Pick<Logger, "info" | "warn" | "error">, remind?: ModuleContext["remind"], peers?: ModuleContext["peers"], runner: ScriptRunner = runScript): ModuleContext {
+export function contextOf(cfg: Config, spec: ModuleSpec, dir: string, config: Record<string, unknown>, binDirs: () => readonly string[], log?: Pick<Logger, "info" | "warn" | "error">, remind?: ModuleContext["remind"], peers?: ModuleContext["peers"], runner: ScriptRunner = runScript, lang = roleFacts(cfg).lang): ModuleContext {
   const ctx: ModuleContext = {
     name: spec.name, dir, stateDir: join(cfg.stateDir, "modules", spec.name), config, role: roleFacts(cfg),
     ...(spec.env ? { ownEnv: spec.env(config, roleFacts(cfg)) } : {}),
@@ -307,8 +329,9 @@ export function contextOf(cfg: Config, spec: ModuleSpec, dir: string, config: Re
     channelCheck: async (name, app) => {
       const a = BRIDGE_APPS[app];
       if (!a) throw new Error(`no bridge for ${app}`);
-      return channelCheck(cfg, name, a);
+      return channelCheck(cfg, name, a, undefined, fromPack(lang, (p) => p.brain.modules.channel));
     },
+    text: moduleText(dir, lang),
     ...(remind ? { remind } : {}),
     ...(peers ? { peers } : {}),
   };

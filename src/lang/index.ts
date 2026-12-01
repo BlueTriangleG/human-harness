@@ -131,6 +131,16 @@ export function setLang(code?: string | null, names?: PackNames | null): void {
 }
 
 /**
+ * One value of the pack a code names (setLang's rules), its names bound as setLang binds them, without changing the pack in
+ * use: for text in a viewer's language across awaits (the console's environment page), where switching the global pack would
+ * change what the role reads meanwhile
+ */
+export function fromPack<V>(code: string | null | undefined, pick: (pack: LangPack) => V): V {
+  const pack = packOf(code);
+  return named ? bound(pick(pack), { ...N, ordinary: N.ordinary || pack.brain.common?.ordinary || "" }) : pick(pack);
+}
+
+/**
  * The config defaults of the pack setLang(code) would choose (same empty / unknown rules). The pack's own object, not a copy:
  * loadConfig clones it before merging, so the merged config never shares objects with the pack
  */

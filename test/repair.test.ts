@@ -29,7 +29,9 @@ import { DatabaseSync } from "node:sqlite";
 import { verifiedOk } from "../src/repair/range.ts";
 import { execRunner } from "../src/repair/check.ts";
 import { snapshotDb } from "../src/repair/restart.ts";
-import { calmNow, RestartGate, HealthMark, markBoot, markConsole, markRecord, bridgeRecord, bridgeRecords, stopRecorded } from "../src/repair/restart.ts";
+import { R as RP } from "../src/lang/index.ts";
+import { peopleNames } from "../src/repair/people.ts";
+import { bootNote, calmNow, RestartGate, HealthMark, markBoot, markConsole, markRecord, bridgeRecord, bridgeRecords, stopRecorded } from "../src/repair/restart.ts";
 import type { BrainStatus } from "../src/brain.ts";
 import { watch, realRollback } from "../src/repair/watchdog.ts";
 import type { WatchIO } from "../src/repair/watchdog.ts";
@@ -741,17 +743,23 @@ test("calm: busy, focus and quiet window all block", () => {
   const q = RULES.restart.quiet;
   assert.equal(calmNow(IDLE, AT_10, MEL, q), true);
   assert.equal(calmNow({ ...IDLE, regions: [{ ...IDLE.regions[0]!, busy: true }] }, AT_10, MEL, q), false);
-  assert.equal(calmNow({ ...IDLE, focusSlot: "09:00" }, AT_10, MEL, q), false);
+  assert.equal(calmNow({ ...IDLE, focusSlot: "09:00" }, AT_10, MEL, q), true, "#0102: focus is not a reason in itself — between two turns of it she is calm");
+  assert.equal(calmNow({ ...IDLE, focusSlot: "09:00", frontIdle: false }, AT_10, MEL, q), false, "in focus, a turn still going or something held still blocks");
+  assert.equal(calmNow({ ...IDLE, focusSlot: "09:00", regions: [{ ...IDLE.regions[0]!, busy: true }] }, AT_10, MEL, q), false);
+  assert.equal(calmNow({ ...IDLE, focusSlot: "09:00", turning: true }, AT_10, MEL, q), false);
   assert.equal(calmNow(IDLE, AT_0310, MEL, q), false);
   assert.equal(calmNow({ ...IDLE, alertness: "asleep" }, AT_10, MEL, q), false);
   assert.equal(calmNow({ ...IDLE, turning: true }, AT_10, MEL, q), false);
 });
 
+/** calmChecks 3（#0102 以前线上的规则）：数「连着几次平静」那套还照旧数 */
+const RULES3: RepairRules = { ...RULES, restart: { ...RULES.restart, calmChecks: 3 } };
+
 test("restart gate: needs the deployed commit and three calm ticks", () => {
   const st = tmpDir("hh-state-");
   writeDeployed(st, { commit: "X", prev: "W", t: "t", by: "test" });
   writeFileSync(join(st, "repair", "restart-request.json"), JSON.stringify({ commit: "X", t: "t" }));
-  const g = new RestartGate({ stateDir: st, rules: RULES, tz: MEL, now: () => AT_10 });
+  const g = new RestartGate({ stateDir: st, rules: RULES3, tz: MEL, now: () => AT_10 });
   const s = IDLE as BrainStatus;
   assert.equal(g.tick(s), null);
   assert.equal(g.tick({ ...IDLE, turning: true } as BrainStatus), null);   // 不平静：重新数
@@ -763,14 +771,14 @@ test("restart gate: needs the deployed commit and three calm ticks", () => {
   const other = tmpDir("hh-state-");
   writeDeployed(other, { commit: "X", prev: "W", t: "t", by: "test" });
   writeFileSync(join(other, "repair", "restart-request.json"), JSON.stringify({ commit: "Y", t: "t" }));
-  const g2 = new RestartGate({ stateDir: other, rules: RULES, tz: MEL, now: () => AT_10 });
+  const g2 = new RestartGate({ stateDir: other, rules: RULES3, tz: MEL, now: () => AT_10 });
   for (let i = 0; i < 5; i++) assert.equal(g2.tick(s), null);
 });
 
 test("restart gate: her status is read only while a deploy waits for her to be calm (hhd ticks every 30 s)", () => {
   const st = tmpDir("hh-state-");
   writeDeployed(st, { commit: "X", prev: "W", t: "t", by: "test" });
-  const g = new RestartGate({ stateDir: st, rules: RULES, tz: MEL, now: () => AT_10 });
+  const g = new RestartGate({ stateDir: st, rules: RULES3, tz: MEL, now: () => AT_10 });
   let read = 0;
   const status = () => { read++; return IDLE as BrainStatus; };
   for (let i = 0; i < 3; i++) assert.equal(g.tick(status), null);
@@ -779,6 +787,196 @@ test("restart gate: her status is read only while a deploy waits for her to be c
   for (let i = 0; i < 2; i++) assert.equal(g.tick(status), null);
   assert.equal(g.tick(status), "restart", "the same three calm ticks as with the status itself");
   assert.equal(read, 3);
+});
+
+// ---- #0102：一直在聊也要等得到；等久了叫她一声；电话通着不重启 ----
+
+const BUSY_MAIN: Calm = { ...IDLE, frontIdle: false, regions: [{ ...IDLE.regions[0]!, busy: true }] };
+/** 部署等着重启的状态目录：请求是 at 那一刻留的 */
+function waitingDeploy(at: number): string {
+  const st = tmpDir("hh-state-");
+  writeDeployed(st, { commit: "abcdef0123456789", prev: "W", t: "t", by: "test" });
+  writeFileSync(join(st, "repair", "restart-request.json"), JSON.stringify({ commit: "abcdef0123456789", t: new Date(at).toISOString() }));
+  return st;
+}
+
+test("#0102: chatting on and on (each gap between turns shorter than a minute) still restarts in the first gap between two turns", () => {
+  let now = AT_10;
+  const g = new RestartGate({ stateDir: waitingDeploy(now), rules: RULES, tz: MEL, now: () => now });
+  // 11-22 23:22 那段：一轮接一轮，两轮之间只空 36–80 秒，30 秒一跳的 tick 每次只碰上一次空
+  const seen: Array<string | null> = [];
+  for (let i = 0; i < 20 && !seen.includes("restart"); i++) { seen.push(g.tick((i % 2 ? IDLE : BUSY_MAIN) as BrainStatus)); now += 30_000; }
+  assert.deepEqual(seen, [null, "restart"], "the first tick that finds her between two turns restarts");
+});
+
+test("#0102: never in the middle of a turn, however long the deploy waits", () => {
+  let now = AT_10;
+  const g = new RestartGate({ stateDir: waitingDeploy(now), rules: RULES, tz: MEL, now: () => now, nudge: () => {}, drain: () => {} });
+  for (let i = 0; i < 60; i++) { assert.equal(g.tick({ ...BUSY_MAIN, frontBetween: true } as BrainStatus), null); now += 30_000; }
+});
+
+test("#0102: five minutes without a gap, she is told once; from then on the front holds new messages, and what is held is no reason to wait once her turn is over", () => {
+  let now = AT_10;
+  const nudges: string[] = [];
+  let drains = 0;
+  const g = new RestartGate({ stateDir: waitingDeploy(now), rules: RULES, tz: MEL, now: () => now, nudge: (t) => nudges.push(t), drain: (ms) => { assert.ok(ms > 30_000, "held past the next tick"); drains++; } });
+  // 消息一直排着：主线一轮完就开下一轮，从来不闲
+  const queued = { ...IDLE, frontIdle: false, frontBetween: true } as BrainStatus;
+  for (let i = 0; i < 10; i++) { assert.equal(g.tick(i % 2 ? queued : BUSY_MAIN as BrainStatus), null, "before five minutes what is queued still counts"); now += 30_000; }
+  assert.deepEqual([nudges.length, drains], [0, 0]);
+  assert.equal(g.tick(BUSY_MAIN as BrainStatus), null);
+  assert.equal(nudges.length, 1);
+  assert.match(nudges[0]!, /abcdef0/);
+  assert.equal(drains, 1, "the front holds new messages from the nudge on");
+  now += 30_000;
+  assert.equal(g.tick(BUSY_MAIN as BrainStatus), null, "still in her turn");
+  assert.equal(nudges.length, 1, "told once");
+  assert.equal(drains, 2, "renewed every tick");
+  now += 30_000;
+  assert.equal(g.tick({ ...queued, frontBetween: false } as BrainStatus), null, "something held that a restart would lose: wait");
+  now += 30_000;
+  assert.equal(g.tick(queued), "restart", "her turn is over and only what a restart keeps is held");
+});
+
+test("#0102: something besides her front keeps the restart off (a helper's turn, focus with a helper): she is still told after five minutes, with the reason, and the front holds nothing", () => {
+  let now = AT_10;
+  const nudges: string[] = [];
+  let drains = 0, holds = 0;
+  const g = new RestartGate({ stateDir: waitingDeploy(now), rules: RULES, tz: MEL, now: () => now, nudge: (t) => { nudges.push(t); }, drain: () => { drains++; }, holdFocus: () => { holds++; } });
+  const side = { ...IDLE, frontIdle: false, frontBetween: true, regions: [IDLE.regions[0]!, { ...IDLE.regions[0]!, id: "side-1", busy: true }] } as BrainStatus;
+  for (let i = 0; i < 20; i++) { assert.equal(g.tick(i % 2 ? side : { ...side, focusSlot: "09:00" } as BrainStatus), null); now += 30_000; }
+  assert.equal(nudges.length, 1, "told once");
+  assert.match(nudges[0]!, /abcdef0/);
+  assert.match(nudges[0]!, /帮手/, "says what it waits for");
+  assert.doesNotMatch(nudges[0]!, /这一轮说完就重启/, "not the line that asks her to end her turn");
+  assert.deepEqual([drains, holds], [0, 0], "nothing held while the helper's turn is what keeps the restart off");
+});
+
+test("#0102: the other reasons say so too: asleep (kept until she is awake), the quiet hours of the night, a page being turned", () => {
+  const AT_0310_ = AT_0310;
+  for (const [name, st, at, re] of [
+    ["quiet hours", IDLE, AT_0310_, /夜里/],
+    ["turning a page", { ...IDLE, turning: true }, AT_10, /翻页/],
+  ] as const) {
+    let now = at;
+    const nudges: string[] = [];
+    const g = new RestartGate({ stateDir: waitingDeploy(now), rules: RULES, tz: MEL, now: () => now, nudge: (t) => { nudges.push(t); } });
+    for (let i = 0; i < 12; i++) { assert.equal(g.tick(st as BrainStatus), null, name); now += 30_000; }
+    assert.equal(nudges.length, 1, name);
+    assert.match(nudges[0]!, re, name);
+  }
+  // asleep: the notice cannot be given (nudge says no): tried again every tick, counted as told only once it went in
+  let now = AT_10, awake = false, tries = 0;
+  const nudges: string[] = [];
+  const g = new RestartGate({ stateDir: waitingDeploy(now), rules: RULES, tz: MEL, now: () => now, nudge: (t) => { tries++; if (awake) nudges.push(t); return awake; } });
+  for (let i = 0; i < 14; i++) { g.tick({ ...IDLE, alertness: "asleep" } as BrainStatus); now += 30_000; }
+  assert.deepEqual([nudges.length, tries > 3], [0, true], "kept trying while it could not go in");
+  awake = true;
+  g.tick({ ...IDLE, alertness: "asleep" } as BrainStatus);
+  g.tick({ ...IDLE, alertness: "asleep" } as BrainStatus);
+  assert.equal(nudges.length, 1, "once it went in, not again");
+});
+
+test("#0102: the nudge is logged as a restart event, once", () => {
+  let now = AT_10;
+  const st = waitingDeploy(now);
+  const g = new RestartGate({ stateDir: st, rules: RULES, tz: MEL, now: () => now, nudge: () => true, drain: () => {} });
+  for (let i = 0; i < 14; i++) { g.tick(BUSY_MAIN as BrainStatus); now += 30_000; }
+  const told = readFileSync(join(st, "repair", "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { kind: string; text: string }).filter((e) => e.kind === "restart" && /abcdef0/.test(e.text));
+  assert.equal(told.length, 1);
+});
+
+test("#0102: in focus the turns come one right after another: from the first tick the next one is held back, so the gap after this turn lasts until the next tick, and the restart takes it", () => {
+  let now = AT_10;
+  let holds = 0;
+  const g = new RestartGate({ stateDir: waitingDeploy(now), rules: RULES, tz: MEL, now: () => now, nudge: () => true, drain: () => {}, holdFocus: (ms) => { assert.ok(ms > 30_000, "past the next tick"); holds++; } });
+  const focusBusy = { ...BUSY_MAIN, focusSlot: "09:00", frontBetween: false } as BrainStatus;
+  assert.equal(g.tick(focusBusy), null, "in the middle of a turn: never");
+  assert.equal(holds, 1, "the next focus turn is held from the first tick, not after five minutes");
+  now += 30_000;
+  assert.equal(g.tick({ ...IDLE, focusSlot: "09:00" } as BrainStatus), "restart", "her turn is over, nothing held, nobody on the phone");
+});
+
+test("#0102: focus is held back only while nothing but her own turn keeps the restart off — never for a helper's turn or the quiet hours", () => {
+  let now = AT_10;
+  let holds = 0;
+  const g = new RestartGate({ stateDir: waitingDeploy(now), rules: RULES, tz: MEL, now: () => now, holdFocus: () => { holds++; } });
+  const side = { ...BUSY_MAIN, focusSlot: "09:00", regions: [BUSY_MAIN.regions[0]!, { ...IDLE.regions[0]!, id: "side-1", busy: true }] } as BrainStatus;
+  g.tick(side); g.tick({ ...BUSY_MAIN, alertness: "asleep" } as BrainStatus); g.tick({ ...BUSY_MAIN, turning: true } as BrainStatus);
+  assert.equal(holds, 0);
+  now = AT_0310;
+  g.tick(BUSY_MAIN as BrainStatus);
+  assert.equal(holds, 0, "quiet hours");
+});
+
+test("#0102: on the phone focus is not held back either (the phone holds it already)", () => {
+  let holds = 0;
+  const g = new RestartGate({ stateDir: waitingDeploy(AT_10), rules: RULES, tz: MEL, now: () => AT_10, holdOff: () => true, holdFocus: () => { holds++; } });
+  g.tick(BUSY_MAIN as BrainStatus);
+  assert.equal(holds, 0);
+});
+
+test("#0102: on the phone: no restart, no nudge, no hold, however calm and however long; once it hangs up, the next calm tick restarts", () => {
+  let now = AT_10;
+  let call = true;
+  const nudges: string[] = [];
+  let drains = 0;
+  const g = new RestartGate({ stateDir: waitingDeploy(now), rules: RULES, tz: MEL, now: () => now, holdOff: () => call, nudge: (t) => nudges.push(t), drain: () => { drains++; } });
+  for (let i = 0; i < 20; i++) { assert.equal(g.tick(i % 2 ? IDLE as BrainStatus : { ...BUSY_MAIN, frontBetween: true } as BrainStatus), null); now += 30_000; }
+  assert.deepEqual([nudges.length, drains], [0, 0]);
+  call = false;
+  assert.equal(g.tick(IDLE as BrainStatus), "restart");
+});
+
+test("#0102: once up on another version than the last boot, a line for her says which (short hashes) and when; a rollback says so; the same version, or a first boot, says nothing", () => {
+  const st = tmpDir("hh-state-");
+  writeDeployed(st, { commit: "1111111aaaa", prev: "W", t: "t", by: "test" });
+  assert.equal(bootNote(st, MEL, AT_10), null, "no boot before");
+  markBoot(st, 1);
+  assert.equal(bootNote(st, MEL, AT_10), null, "the same version");
+  writeDeployed(st, { commit: "2222222bbbb", prev: "1111111aaaa", t: "t", by: "test" });
+  const note = bootNote(st, MEL, AT_10) ?? "";
+  assert.match(note, /2222222/);
+  assert.match(note, /1111111/);
+  assert.match(note, /10:00/, "the time it came up: at night her reminders wait for the morning");
+  assert.match(note, /刚重启/);
+  assert.doesNotMatch(note, /aaaa|bbbb/, "short hashes");
+  markBoot(st, 2);
+  writeDeployed(st, { commit: "1111111aaaa", prev: "2222222bbbb", t: "t", by: "watchdog" });
+  const back = bootNote(st, MEL, AT_10) ?? "";
+  assert.match(back, /退回/, "a rollback is not told as the new version");
+  assert.match(back, /2222222[\s\S]*1111111/);
+});
+
+test("#0102: a request whose time cannot be read is timed from the first tick that saw it; a deploy replacing the one she was told about is not told again", () => {
+  let now = AT_10;
+  const nudges: string[] = [];
+  const st = waitingDeploy(now);
+  writeFileSync(join(st, "repair", "restart-request.json"), JSON.stringify({ commit: "abcdef0123456789", t: "garbage" }));
+  const g = new RestartGate({ stateDir: st, rules: RULES, tz: MEL, now: () => now, nudge: (t) => nudges.push(t), drain: () => {} });
+  for (let i = 0; i < 10; i++) { g.tick(BUSY_MAIN as BrainStatus); now += 30_000; }
+  assert.equal(nudges.length, 0);
+  g.tick(BUSY_MAIN as BrainStatus);
+  assert.equal(nudges.length, 1, "five minutes after it was first seen");
+  writeDeployed(st, { commit: "fedcba9876543210", prev: "abcdef0123456789", t: "t", by: "test" });
+  writeFileSync(join(st, "repair", "restart-request.json"), JSON.stringify({ commit: "fedcba9876543210", t: new Date(now).toISOString() }));
+  for (let i = 0; i < 12; i++) { now += 30_000; g.tick(BUSY_MAIN as BrainStatus); }
+  assert.equal(nudges.length, 1, "she was told already");
+  now += 30_000;
+  assert.equal(g.tick({ ...IDLE, frontIdle: false, frontBetween: true } as BrainStatus), "restart", "and the hold goes on for the new one");
+});
+
+test("#0102: the hold on new messages has an end: half an hour after she was told it stops, and the restart waits for her to be idle as before", () => {
+  let now = AT_10;
+  let drains = 0;
+  const g = new RestartGate({ stateDir: waitingDeploy(now), rules: RULES, tz: MEL, now: () => now, nudge: () => {}, drain: () => { drains++; } });
+  now += 5 * 60_000;
+  g.tick(BUSY_MAIN as BrainStatus);
+  assert.equal(drains, 1);
+  now += 30 * 60_000;
+  assert.equal(g.tick({ ...IDLE, frontIdle: false, frontBetween: true } as BrainStatus), null, "held for too long: what is held counts again");
+  assert.equal(drains, 1, "no longer held");
+  assert.equal(g.tick(IDLE as BrainStatus), "restart");
 });
 
 test("health: healthy after enough ok ticks and uptime, reset on failure", () => {
@@ -1998,4 +2196,86 @@ test("hh fix in the background: a worker that dies on its own leaves no lock of 
   assert.deepEqual([existsSync(join(d, ".check.lock")), existsSync(heavy)], [false, true]);
   assert.deepEqual(readEvents(d).map((e) => e.text), [R.cli.fixEndedEvent("check", "fix/x", "SIGKILL")]);
   assert.deepEqual(said, [R.cli.fixDied("check", "fix/x", "SIGKILL", "")]);
+});
+
+// ---- 11-27: the role's own deploy checks the lines it adds against its people list (repair.peopleCheck; made-up names) ----
+
+
+/** A deploy from A to B with the people check on (or off): B adds src/new.ts; A has an old line that names someone already */
+function peopleDeploy(added: string, o: { names?: () => string[]; allow?: string[]; off?: boolean; peopleOk?: string; named?: boolean } = {}) {
+  const s = deploySetup();
+  s.r.put("src/old.ts", "// 青柠 was here before\n"); const A = s.r.save("A");
+  s.r.put("src/new.ts", `export const x = 1;\n${added}\n`); const B = s.r.save("feat: new");
+  s.at(A);
+  let ran = 0;
+  const run: Runner = (...a) => { ran += 1; return okRun(...a); };
+  const res = deploy(s.o(B, {
+    guardDir: guardWith({ ...REC, shas: [B.slice(0, 12)] }),
+    ...(o.off ? {} : { people: { names: o.names ?? (() => ["青柠", "禾"]), allow: o.allow ?? [], ...(o.named === false ? { named: false } : {}) } }), ...(o.peopleOk ? { peopleOk: o.peopleOk } : {}),
+  }), { run, spawnWatchdog: s.spawn, now: () => 0 });
+  const log = readFileSync(join(s.st, "repair", "log.jsonl"), "utf8");
+  return { res, s, A, B, ran: () => ran, log, events: readEvents(s.st) };
+}
+
+test("deploy, people: an added line names someone on the list: not deployed, before the tests; she reads the name and file:line and the two ways on; the log keeps counts only", () => {
+  const { res, s, A, ran, log, events } = peopleDeploy("// 青柠 asked for this");
+  assert.equal(res.ok, false);
+  assert.ok(res.text.includes("「青柠」") && res.text.includes("src/new.ts:2"), res.text);
+  assert.ok(res.text.includes("--people-ok"), "the two ways on");
+  assert.equal(ran(), 0, "no tests were run for it");
+  assert.equal(readDeployed(s.st)?.commit, A, "nothing deployed");
+  const hit = events.find((e) => e.kind === "people-hit")!;
+  assert.deepEqual(hit.people, { words: 1, places: 1 });
+  assert.ok(!log.includes("青柠") && !log.includes("src/new.ts:2"), "the repair log keeps neither the name nor where it is");
+});
+
+test("deploy, people: --people-ok with a reason deploys, and the log keeps the counts and the reason", () => {
+  const { res, s, B, events } = peopleDeploy("// 青柠 asked for this", { peopleOk: "a made-up name in a fixture" });
+  assert.equal(res.ok, true, res.text);
+  assert.equal(readDeployed(s.st)?.commit, B);
+  assert.deepEqual(events.find((e) => e.kind === "people-ok")!.people, { words: 1, places: 1, reason: "a made-up name in a fixture" });
+  assert.ok(res.text.includes(RP.deploy.deployPeopleOk(1, 1, "a made-up name in a fixture")), res.text);
+});
+
+test("deploy, people: a name only in lines that were there before is not held", () => {
+  const { res, events } = peopleDeploy("// nobody here");
+  assert.equal(res.ok, true, res.text);
+  assert.ok(!events.some((e) => e.kind.startsWith("people")));
+});
+
+test("deploy, people: the list cannot be read: deployed as usual, with a line saying so (the kind of error, never its text)", () => {
+  const { res, events } = peopleDeploy("// 青柠 asked for this", { names: () => { throw Object.assign(new Error("ENOENT: /x/registry.json"), { code: "ENOENT" }); } });
+  assert.equal(res.ok, true, res.text);
+  assert.ok(res.text.includes(RP.deploy.deployPeopleCheckFailed("ENOENT")), res.text);
+  assert.ok(events.some((e) => e.kind === "people-check-failed" && !e.text.includes("registry")));
+});
+
+test("deploy, people: the switch off does nothing", () => {
+  const { res, events } = peopleDeploy("// 青柠 asked for this", { off: true });
+  assert.equal(res.ok, true, res.text);
+  assert.ok(!events.some((e) => e.kind.startsWith("people")));
+});
+
+test("deploy, people: the team's deploy through hh-guard (named false): held the same, but the reply gives counts only", () => {
+  const { res } = peopleDeploy("// 青柠 asked for this", { named: false });
+  assert.equal(res.ok, false);
+  assert.equal(res.text, RP.deploy.deployPeopleHitCounts(1, 1));
+  assert.ok(!res.text.includes("青柠") && !res.text.includes("src/new.ts"), res.text);
+});
+
+test("deploy, people: a one-character name inside a common word (CJK on both sides) is not held", () => {
+  const { res } = peopleDeploy("// 禾苗长高了");
+  assert.equal(res.ok, true, res.text);
+});
+
+test("people list: the registry's keys, names, aliases and handles, and the event memory's people (names and aliases)", () => {
+  const dir = tmpDir("hh-people-"), dbPath = join(dir, "hh.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec("CREATE TABLE mem_entity (id INTEGER PRIMARY KEY, kind TEXT, name TEXT, aliases TEXT)");
+  db.prepare("INSERT INTO mem_entity (kind, name, aliases) VALUES (?, ?, ?)").run("person", "青柠", JSON.stringify(["柠柠"]));
+  db.prepare("INSERT INTO mem_entity (kind, name, aliases) VALUES (?, ?, ?)").run("place", "河边", "[]");
+  db.close();
+  const reg = { _note: "x", mira: { name: "Mira", aliases: ["Mi"], handles: { wx: ["mira_w"] } } };
+  assert.deepEqual(peopleNames(reg, dbPath).sort(), ["Mi", "Mira", "mira", "mira_w", "柠柠", "青柠"].sort());
+  assert.deepEqual(peopleNames(reg, join(dir, "none.db")).sort(), ["Mi", "Mira", "mira", "mira_w"].sort(), "no event memory: the registry alone");
 });

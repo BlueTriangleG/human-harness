@@ -1,4 +1,5 @@
 // 测试工具：内存数据库 + 假内核 + 手动时钟，造一个完整的 Brain。
+import type { FastClient } from "../src/kernel/fast.ts";
 import "./names.ts";
 import type { Rule } from "../src/gate/rules.ts";
 import { openDb } from "../src/store/db.ts";
@@ -52,7 +53,7 @@ export interface TestBrain {
 
 export const flush = (): Promise<void> => new Promise((r) => setImmediate(r));
 
-export interface MakeOpts { /** 启动前就要设好的假内核（比如某个区开不起来） */ driver?: FakeDriver; db?: Db; fileExists?: (p: string) => boolean; readText?: (p: string) => string | null; mtime?: (p: string) => number | null; gateway?: GatewayCaller; reloadPersona?: () => Persona; situation?: Situation; mem?: EventMemory; people?: People; learning?: LearningRuntime; registryFile?: { mtime(): number | null; read(): Record<string, unknown> }; run?: Runner; sleepFs?: MiniFs; /** 两个气泡之间怎么等（测试自己放行） */ bubbleWait?: (ms: number) => Promise<void>; modules?: Modules; /** the machine is tight (the load guard's gate): long work is kept by main */ loadTight?: () => boolean; /** change the config before the brain is built (what an override cannot do, like taking a key away) */ editConfig?: (cfg: Config) => void }
+export interface MakeOpts { /** the client that writes a phone call's brief (#0152) */ briefClient?: () => FastClient; /** 启动前就要设好的假内核（比如某个区开不起来） */ driver?: FakeDriver; db?: Db; fileExists?: (p: string) => boolean; readText?: (p: string) => string | null; mtime?: (p: string) => number | null; gateway?: GatewayCaller; reloadPersona?: () => Persona; situation?: Situation; mem?: EventMemory; people?: People; learning?: LearningRuntime; registryFile?: { mtime(): number | null; read(): Record<string, unknown> }; run?: Runner; sleepFs?: MiniFs; /** 两个气泡之间怎么等（测试自己放行） */ bubbleWait?: (ms: number) => Promise<void>; modules?: Modules; /** the machine is tight (the load guard's gate): long work is kept by main */ loadTight?: () => boolean; /** change the config before the brain is built (what an override cannot do, like taking a key away) */ editConfig?: (cfg: Config) => void }
 
 /**
  * 测试用的角色：config/default.json 不再带任何一个角色的值（名字、路径、中文模板……），这里放的是当年从默认里拿走或清空的那些，
@@ -403,6 +404,8 @@ export function makeBrain(overrides: unknown = {}, start = Date.UTC(2026, 9, 29,
     // 闸门规则文件：默认当没有（没有规则），不去读机器上的 /tmp
     mtime: opts.mtime ?? (() => null),
     driver,
+    speechDriver: driver,   // the phone line runs on the same fake kernel (only used with speech.enabled)
+    ...(opts.briefClient ? { briefClient: opts.briefClient } : {}),
     persona: new Persona("mira", [{ path: "IDENTITY.md", text: "我是米拉。" }]),
     log,
     run,

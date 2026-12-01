@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Weights } from "./sleep/budget.ts";
+import type { PhoneCfg } from "./voice/twilio.ts";
 import { langDefaults } from "./lang/index.ts";
 
 export interface Limits {
@@ -37,6 +38,150 @@ export interface NightGuideCfg { guide?: string; firstStep?: string; lastStep?: 
 /** schedule.focusSlots 是空的、schedule.morning 也没写时，夜里到这个点为止 */
 export const DEFAULT_MORNING = "07:30";
 
+/** USD per million tokens */
+export interface Price { input: number; output: number; cacheRead?: number; cacheWrite?: number }
+
+export interface SpeechCfg {
+  /** false: the speech region stays as it was (never woken, no voice channel, hh speech says it is off) */
+  enabled: boolean;
+  /** The file holding the Anthropic API key (read at each line, never printed or logged). Empty: no key */
+  keyFile: string;
+  /** off: no thinking (Haiku: disabled, Sonnet: between_tools); adaptive: the model decides */
+  thinking: "off" | "adaptive";
+  /** At most this many characters read out of one reply */
+  maxChars: number;
+  /** A call with no new line for this long is hung up */
+  idleHangupMs: number;
+  /** Spent today (the role's timezone) at or over this: the line answers that today's allowance is used up */
+  dailyUsdCap: number;
+  /** Minutes on the phone a day (the role's timezone); at it the call is hung up and no new one starts */
+  dailyCallMinutes: number;
+  /** Fish's price, USD per million bytes of text voiced (its list price; counted into dailyUsdCap) */
+  fishUsdPerMByte: number;
+  /** The stretch of memory a call opens with, in tokens */
+  tailTokens: number;
+  /** Which model talks on the phone (#0099 step 3): haiku (the default, the owner 11-21: fastest) or sonnet (between_tools, closer to her); neither thinks */
+  model: "sonnet" | "haiku";
+  /** Write the cache when a call is answered, before the first line (not for test calls) */
+  prewarm: boolean;
+  /** An open call idle this long gets a cache-read-only request, so its next line is not a cold one (the cache lives 5 minutes) */
+  keepAliveMs: number;
+  /**
+   * The words heard and said on a call in hhd's log: false (the default) logs only what happened and how many characters;
+   * true also logs the words, cut short, while a call is being debugged
+   */
+  logWords: boolean;
+  /** Nothing back from the model (no word, no tool) this long after a line: the turn is let go and a short line says she froze, ms */
+  firstWordMs: number;
+  /** The voice interface (#0099 step 2): a WebSocket in hhd on 127.0.0.1, the voice worker started for each call */
+  voice: VoiceCfg;
+  /** Prices by model; a model not listed is priced as fallbackModel's (and the turn's log says so) */
+  prices: Record<string, Price>;
+  fallbackModel: string;
+  /** Which context a call runs on (#0152): full (the whole main prefix and the stretch of memory: how it has always been) or fast (a short handbook, a persona digest and a brief for the call). A call can ask for the other one (hh speech call --recipe) */
+  recipe: "full" | "fast";
+  fast: FastCfg;
+}
+
+/** The fast recipe's pieces (#0152). Files are relative to the state directory unless absolute */
+export interface FastCfg {
+  /** The persona digest she writes herself (the first block with the handbook). Missing or empty: the call runs on the full recipe and the log says why */
+  personaFile: string;
+  /** The brief made ahead of time for calls that come in (hh speech brief --refresh) */
+  briefFile: string;
+  /** All of it (handbook, persona, brief; the tools and the call's own lines are not counted) is kept to this; only the brief is cut */
+  budgetTokens: number;
+  /** The brief's own size when a model writes it, in characters */
+  briefChars: number;
+  /** The model that writes the brief */
+  briefModel: "haiku" | "sonnet";
+  /** A standing brief older than this is said to be old (ms) */
+  staleMs: number;
+}
+
+export interface VoiceCfg {
+  /** false: hhd starts no voice server */
+  enabled: boolean;
+  /** 127.0.0.1:port (a tunnel outside HH carries it further) */
+  port: number;
+  /** The python that has the worker's libraries (mlx-whisper, onnxruntime, websockets, ormsgpack, opencc) */
+  python: string;
+  /** The worker script; empty: src/voice/voice_worker.py */
+  worker: string;
+  /**
+   * Who transcribes (#0099 step 4, Lan 11-21): assemblyai (the default) streams each call to AssemblyAI (Pipecat's service,
+   * the VAD's stop sends ForceEndpoint); when it fails Pipecat's ServiceSwitcher moves to the local whisper. whisper: only the
+   * local one. No key file: whisper.
+   */
+  asr: "assemblyai" | "whisper";
+  /** The file with the AssemblyAI key (plain, or JSON with assemblyai_api_key); read by the worker, sent only in the header */
+  asrKeyFile: string;
+  /** assemblyai-stt-3-7-realtime-agent: AssemblyAI's newest streaming model for voice agents (11-17), the only one with manual turns */
+  asrModel: string;
+  /** wss://streaming.assemblyai.com/v3/ws (global, nearest region); .us. / .eu. are the others */
+  asrUrl: string;
+  /** AssemblyAI's voice focus (#0099 step 6): near-field keeps to the voice close to the phone and holds back others in the room
+   * (11-22: a TV's lines were taken as his); far-field for a distant mic; empty: none sent */
+  asrVoiceFocus: string;
+  /** #0165: words the speech-to-text is told to listen for (AssemblyAI keyterms_prompt): names it hears wrong; the names on her list are added to these */
+  asrKeyterms: string[];
+  /** Billed by how long a session is open (the price list, 11-21) */
+  asrUsdPerHour: number;
+  sttModel: string;
+  sttLanguage: string;
+  /** RNNoise noise suppression on the call's input before the VAD (#0143, gavin 11-29); needs pyrnnoise in the voice python, off if it is missing */
+  denoise: boolean;
+  /** Pipecat's VAD (#0099 step 5): this much silence is a stop (ForceEndpoint goes then), seconds */
+  vadStop: number;
+  /** After a stop, how long before his turn is over if he does not speak again, seconds (SpeechTimeoutUserTurnStopStrategy) */
+  turnWait: number;
+  /** A line that reads unfinished (「嗯」「首先」「就是」…, src/voice/turn_rule.py) waits this long from when he stopped, seconds */
+  holdMax: number;
+  /** Any turn ends this long after his last sound, seconds */
+  turnMax: number;
+  /** While she speaks, this many words of his (a Chinese character is a word) are a barge-in (MinWordsUserTurnStartStrategy) */
+  bargeWords: number;
+  /** The file with the Fish key (plain, or JSON with fish_api_key); the voice and the model */
+  fishKeyFile: string;
+  fishVoice: string;
+  fishModel: string;
+  fishLatency: string;
+  /** When Fish voices far more than the words (#0110, src/voice/overrun.py): cut stops at the pause before what it made up;
+   * judge only logs where it would have cut (step 12's length cap still holds); off does not judge */
+  fishOverrun: "cut" | "judge" | "off";
+  /** How often a call in a pause asks for main's reports, ms */
+  pollMs: number;
+  /** Ordinary phone calls through Twilio (#0133, src/voice/twilio.ts): the env file, the numbers, the fallback; not given = none */
+  phone?: PhoneCfg;
+}
+
+/** Haiku 5.5 at its over-100K-token rates (the line's prompts are always over 100K); check against the price list before relying on it */
+export const SPEECH_DEFAULTS: SpeechCfg = {
+  enabled: false, keyFile: "", thinking: "off", maxChars: 120, idleHangupMs: 10 * 60_000, dailyUsdCap: 15, dailyCallMinutes: 60,
+  model: "haiku", prewarm: true, keepAliveMs: 270_000, logWords: false, firstWordMs: 8_000, fishUsdPerMByte: 50, tailTokens: 40_000,   // model: 主人 11-21，快脑用 Haiku、不开思考，快最要紧
+  prices: {
+    "claude-haiku-5-5": { input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 },
+    "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  },
+  fallbackModel: "claude-sonnet-5-5",
+  recipe: "full",
+  fast: { personaFile: "phone/persona-lite.md", briefFile: "phone/standing-brief.md", budgetTokens: 9_000, briefChars: 3_000, briefModel: "sonnet", staleMs: 3 * 3_600_000 },
+  voice: {
+    enabled: false, port: 8765, python: "", worker: "",
+    asr: "assemblyai", asrKeyFile: "", asrModel: "assemblyai-stt-3-7-realtime-agent", asrUrl: "wss://streaming.assemblyai.com/v3/ws",
+    asrUsdPerHour: 0.45, asrVoiceFocus: "near-field", asrKeyterms: [],
+    sttModel: "mlx-community/whisper-large-v3-turbo-q4", sttLanguage: "zh",
+    denoise: true, vadStop: 0.2, turnWait: 0.3, holdMax: 1.6, turnMax: 2.0, bargeWords: 4,   // 0.2 + 0.3：lab 11-21 收尾中位约 550 ms、误切比 0.2 少；严门槛删了（岚 11-21），她说话时靠四个字认插嘴（#0142 11-29：「Hello」「OK OK」把电话掐了），纯接话的词不算，见 voice_worker.py BACKCHANNEL_WORDS
+    fishKeyFile: "", fishVoice: "", fishModel: "drama-3", fishLatency: "balanced", fishOverrun: "cut", pollMs: 2_500,
+  },
+};
+
+export const speechCfg = (cfg: Pick<Config, "speech">): SpeechCfg => ({
+  ...SPEECH_DEFAULTS, ...(cfg.speech ?? {}), prices: { ...SPEECH_DEFAULTS.prices, ...(cfg.speech?.prices ?? {}) },
+  voice: { ...SPEECH_DEFAULTS.voice, ...(cfg.speech?.voice ?? {}) },
+  fast: { ...SPEECH_DEFAULTS.fast, ...(cfg.speech?.fast ?? {}) },
+});
+
 export interface Schedule {
   focusSlots: string[];          // "HH:MM"
   /** 一个专注时段都没配时，夜里放空到几点算早上（"HH:MM"）；不写 = DEFAULT_MORNING */
@@ -49,6 +194,18 @@ export interface Schedule {
   timezone: string;
   /** 循环提醒到点时，哪些工具的动作里出现过提醒写的脚本才算「今天碰过」（跑命令的那些；记一笔、发消息、读文件不算） */
   remindEvidenceTools: string[];
+  /** The evening reflection before the night's sleep (src/reflect.ts); off unless this block says enabled */
+  reflect?: ReflectConfig;
+}
+
+/** schedule.reflect: a stretch of focus leadMinutes before nightSleep, minutes long, going through the list in file
+ *  (relative to the workspace); skipped when fewer than minMinutes are left by the time she is free */
+export interface ReflectConfig {
+  enabled: boolean;
+  leadMinutes?: number;
+  minutes?: number;
+  minMinutes?: number;
+  file?: string;
 }
 
 /**
@@ -89,6 +246,11 @@ export interface LearningCfg {
    * （挂过的那行早被几十轮对话埋掉了）。不给按 50000
    */
   remountTokens?: number;
+  /**
+   * 开工本（#0116）：书架上这本里每页是一类事的开工页（「图谱」那页除外）。开始做一件事时在这本里判一张最对的，钉在联想最前面，
+   * 后面跟着它提到的页的封面。书架上没有这本就不做。不给按 kaigong
+   */
+  kaigongBook?: string;
 }
 
 /**
@@ -237,12 +399,24 @@ export interface Config {
     builtinTools: string[];
     claudeExecutable: string | null;
     env: Record<string, string>;
+    /** false: when the Claude login stops working, HH does not tell the owner (it is said once a loss, on the first channel that reaches them) */
+    tellLoginLost?: boolean;
     /** 额外挂给每个脑区的 MCP 服务器（比如 B站） */
     mcpServers: Record<string, unknown>;
   };
   /** 她的技能手册：去哪找、要哪些 */
   /** names = 一定要加载的；discover = 再把这个目录下所有带 SKILL.md 的都带上（她新开的手册不用改配置），exclude 除外 */
   skills: { roots: string[]; names: string[]; discover?: string; exclude?: string[] };
+  /** The role's own hh deploy (src/repair/deploy.ts) */
+  repair?: {
+    /**
+     * Names from the role's own people list in the lines a deploy adds (11-27): on, a hit is not deployed unless the role gives
+     * a reason (hh deploy --people-ok "<reason>"). Off by default. allow: the role's own words that are names but not people
+     */
+    peopleCheck?: { enabled?: boolean; allow?: string[] };
+  };
+  /** The phone line (#0099): the speech region on the Messages API. Unset fields take SPEECH_DEFAULTS; read through speechCfg */
+  speech?: Partial<SpeechCfg>;
   memory?: {
     /**
      * 事件记忆：enabled 挂工具和夜里写库；inject 用新联想；midterm 中期视图进前缀；
@@ -308,7 +482,7 @@ export interface Config {
     lockDir?: string };
   /** 她自己的 Chrome：哪个程序、哪份用户资料、调试端口（跟 OpenClaw 时代同一份，登录都在） */
   /** logins: what the browser tool's description says is signed in there, in the role's language; unset: the pack's general words */
-  browser: { chrome: string; userDataDir: string; port?: number; logins?: string };
+  browser: { chrome: string; userDataDir: string; port?: number; logins?: string; cookiesTimeoutMs?: number };
   /** launchd job labels for this role's hhd and console (see launchdLabels) */
   /**
    * The role's launchd labels, and the console's port its job is started with (hh new picks one). app: the role's own app

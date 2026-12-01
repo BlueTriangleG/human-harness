@@ -70,5 +70,12 @@
   "showLast": "The last automatic shedding: {what}",
   "senseNote.load": "the machine ran dangerously short of memory and load was shed (the phone stopped, the biggest heavy job ended)",
   "wizardTitle": "Load guard",
-  "wizardAbout": "Watches this Mac's load and memory, and holds heavy work back when they run tight."
+  "wizardAbout": "Watches this Mac's load and memory, and holds heavy work back when they run tight.",
+  "level": "level {level}, headroom {mb} MB",
+  "makeRoomStopped": "stopped your heavy work to make room for {owner}'s call: {name} (pid {pid}, {gb}.{tenth}GB). It did not finish; it was stopped, and what it wrote may be incomplete: {cmd}",
+  "makeRoomPhone": "closed the phone emulator to make room for {owner}'s call; the senses will not start it again by themselves for 30 minutes",
+  "makeRoomEvent": "{did}",
+  "makeRoomBody": "{did}\n\n{brief}\n\nA call came in while the computer was tight, so this was stopped to take it. Do not reopen it until the call is over; then do it a lighter way or one piece at a time.",
+  "makeRoomOk": "room made for the call (stopped {n}). {brief}",
+  "makeRoomNo": "no room could be made for the call (stopped {n}; nothing more of yours may be stopped). {brief}"
 }

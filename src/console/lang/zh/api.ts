@@ -44,4 +44,31 @@ export const api = {
   tellTooMany: "一分钟里最多说 {n} 句，过一会儿再发",
   openaiNotAKey: "这不像一把 OpenAI key（一串不带空格的字，20 到 300 个）",
   openaiNoKey: "还没有存 OpenAI key",
+  claudeBusy: "已经有一个 Claude 登录在进行：先登完或者先停掉",
+  claudeNone: "这里还没起过 Claude 登录",
+  claudeOver: "那次登录已经结束了：重新起一次",
+  claudeBadCode: "这不像登录页给的码（一串不带空格的字）",
+  channelName: "渠道名只能是字母、数字、_ 和 -",
+  channelApp: "只能接 WhatsApp 或 QQ",
+  channelPhone: "手机号要带国家码，只写数字（前面可以有 +）",
+  channelConfirm: "删登录要再确认一次渠道名；没确认，什么都没删",
+  // settings → environment, version: an upgrade or a rollback not started (src/upgrade.ts)
+  upgrade: {
+    deploy: "这个角色的代码由部署更新，不从这里升级",
+    "not-npx": "这份 HH 不是 npx 装的（比如从 git 部署的），不能在 app 里升级",
+    "no-npx": "这台电脑的 PATH 上找不到 npx（HH 自带的 Node 不能用来升级它自己）：先装一个 Node",
+    running: "已经有一次升级或退回在跑了：等它跑完",
+    "not-newer": "这一版不比现在的新，不用升级",
+    "bad-version": "版本号不对",
+    "nothing-kept": "旁边没有留着的旧版本，没得退回",
+  },
+  // settings → environment, a change to the role's config refused (src/config-write.ts): nothing was written
+  config: {
+    "not-allowed": "{key} 不能在 app 里改，没有改",
+    invalid: "{key} 的值不对（{detail}），没有改",
+    "no-config": "控制台不知道角色的配置文件在哪（它的任务没带 HH_CONFIG），没有改",
+    "model-failed": "{key} 用这个模型试了一次没通（{detail}），没有改",
+  },
+  // the evening reflection's list saved over a version the role has changed since the owner read it
+  topicsChanged: "你打开以后它改过这份单子，你的没存：改动已经对着它现在那份重新算了，看一眼再存",
 } as const;

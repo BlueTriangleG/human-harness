@@ -1,5 +1,6 @@
 // Brain 发给脑区的固定提示。集中在这里，方便改措辞（专注时不提时长、不提收尾）。
 import type { Question, Layer } from "../../sleep/bank.ts";
+import type { ClaimHit } from "../../claim.ts";
 
 export const FOCUS_PLAN =
   "【规划专注】早上第一段专注：先想想睡着前在弄什么，再看目标（goals 工具 [\"ls\"]）和待办，想清楚今天最想做的，定今日目标，然后开始做事。" +
@@ -336,6 +337,23 @@ export const replyNotAllSentElsewhere = (m: { who: string; channel: string; targ
 
 /** 要交给主人看的东西（图、文件、长稿）碰上了笔记里重要的条目：这一条先没发（重要的立马贴） */
 export const HANDOVER_CHECK = "这条还没发出去：这是要交给 {{owner}} 看的东西，笔记里有重要的几条跟它对得上。照着一条条核一遍，核完马上把这一条原样再发一次（要改就改完再发；十分钟内再发不会再拦）：";
+
+/**
+ * 发给主人的最终回复里有拦词、对上了笔记里重要的教训（#0095）：整段先没发，叫醒她一次。
+ * 她这一轮最后写的话就是改过的（不再拦）；secs 秒内没有新的回复，原话照发
+ */
+export const finalReplyHeld = (who: string, secs: number, said: string, notes: string): string =>
+  `刚才这一轮最后写给 ${who} 的话还没发出去：里面有句子碰上了笔记里标了拦词的重要教训。照着下面几条核一遍，再把改过的版本直接写在这一轮最后的回复里给 ${who}（核过没问题就原样再写一遍；这一轮不会再拦）。${secs} 秒内没有新的回复，原话会照发出去。\n没发出去的原话：\n${said}\n${notes}`;
+
+export const claimNote = (h: ClaimHit, lessons: string): string =>
+  `你说了${h.words.map((w) => `「${w}」`).join("")}，这一轮${h.who ? `（从 ${h.who} 那条起）` : ""}${h.checks.length ? `只查过：\n${h.checks.map((c) => `- ${c}`).join("\n")}\n够撑住吗？不够再查，或写拿不准。` : "没查过。查一下，或写拿不准。"}${lessons && `\n${lessons}`}`;
+export const claimHeld = (h: ClaimHit, lessons: string): string => `这条还没发出去：${claimNote(h, lessons)}\n要照这么说，十分钟内原样再发一次就会发出去。`;
+export const finalClaimHeld = (who: string, secs: number, said: string, note: string): string =>
+  `最后写给 ${who} 的话还没发出去：${note}\n查完把改过的写在这一轮最后的回复里（没问题就原样再写）；${secs} 秒内没有新回复，原话照发。\n原话：\n${said}`;
+
+/** 前面发给同一个人的那条被拦着还没补发（#0089）：这条也先没发，免得补发后顺序乱；原样再发照发 */
+export const heldBehind = (who: string): string =>
+  `这条也先没发：前面发给 ${who} 的那条被拦着还没补发。先把那条核完补发，再原样发这条，顺序就不会乱。`;
 
 export function lookAgain(o: { topic: string; ask: string | null; askedBy: string | null; bar: string; aboutMin: number | null; ms: number; follow: boolean; stuckOn?: string | null; missing: string | null; record: string; notes?: string; chat?: string }): string {
   return [
@@ -923,3 +941,40 @@ export const EXAM_NUDGE = "你还没交 exam_answers（或 exam_grades、exam_qu
 
 export const BROWSER_OFF = "这份配置里没有浏览器（browser.chrome 是空的）";
 export const browserPortTaken = (port: number): string => `调试端口 ${port} 上开着的不是这个角色的浏览器（用户资料不是配置里那份），不连它`;
+
+/** The evening reflection (src/reflect.ts): the pieces its waking text is put together from. A place the role cannot
+ *  write to (its module off) is left out by reflectText; defaultList is written once, when the role has no list */
+export const REFLECT = {
+  head: (minutes: number, end: string) => `现在是睡前反思时间，大约 ${minutes} 分钟，到 ${end} 收。这段时间只做反思，不开新活。`,
+  list: (file: string, n: number) => `单子在 ${file}，一共 ${n} 条，我会一条一条叫你；觉得哪条不合适、缺了什么，直接改这个文件。`,
+  last: (page: string) => `这一轮先看上一次反思留下的下一步（${page}）：做了的写证据——哪个提交（提交号）或哪条消息（发给谁、几点）；没做的说一句为什么。只做这一件，做完就停，单子上的第 1 条我会再叫你。`,
+  item: (k: number, n: number, topic: string) => `这一轮过第 ${k}/${n} 条：${topic}`,
+  how: (page: string) => `一轮只过点到的这一条，写进 ${page}：题目；一行「对应：第 3、5 行」，写账里跟这条有关的行号，没有就写「对应：今天没有」，别硬凑（账里没有、你记得有的，先用工具翻今天的记录核实再写）；可以更好的地方；下一步单独一行，用「下一步：」开头。写完这一条就停，下一条我会再叫你；到点我会叫停。`,
+  ledgerHead: "今天的账（HH 从记录里摆出来的，只在这里摆一次；过每一条时写「对应：第几行」）：",
+  ledgerNone: "今天的账：HH 这边没记到什么。过每一条时写「对应：今天没有」，或者先用工具翻今天的记录。",
+  // the ledger's lines HH lays out itself (a module's own lines come from its texts)
+  lineRecur: (row: string) => `又犯，当时没想起来：${row}`,
+  lineRecurMounted: (row: string) => `又犯，页就在眼前还是犯了：${row}`,
+  lineTask: (state: string, topic: string) => `手上的事（${({ done: "做完", follow: "转跟进", dropped: "放下", paused: "停着" } as Record<string, string>)[state] ?? "还在做"}）：${topic}`,
+  lineMore: (what: string, n: number) => `${what}：另有 ${n} 条`,
+  lineFocus: (fixed: number, extra: number) => `专注：固定的 ${fixed} 段，另外排的 ${extra} 段`,
+  lineTalked: (who: string, heard: number, sent: number) => `说过话：${who}，来 ${heard} 条、回 ${sent} 条`,
+  lineTalkedOthers: (n: number) => `说过话：名单外的 ${n} 个（含群）`,
+  lineSaid: (words: string, who: string, at: string) => `你说出口的：「${words}」（对 ${who}，${at}）`,
+  whatTasks: "手上的事",
+  whatRecurs: "又犯",
+  whatSaids: "你说出口的这类话",
+  someone: "名单外的人",
+  land: (outputs: string[]) => `每一条都落到「哪里可以做得更好、下一步具体改什么」。${outputs.length ? `${outputs.join("；")}。` : ""}`,
+  outputs: { notebook: "教训写进笔记本", bugs: "系统要改的记进毛病本（memory/bugs.md）", goals: "目标要调的用 goals 改" },
+  next: (k: number, n: number, topic: string, end: string, page: string) => `还在反思时间（到 ${end}）。这一轮过第 ${k}/${n} 条：${topic}。写进 ${page}，先写「对应：第几行」（开头那份账的行号；没有就写「对应：今天没有」），再写别的，写完就停。`,
+  defaultList: [
+    "# 睡前反思的单子：一行一条「- 题目：一句说明」。想加、删、改，直接改这个文件。",
+    "- 目标：离短期、长期目标近了还是远了，明天先做哪一件",
+    "- 做事的流程：哪一步慢了、绕了、返工了，下次怎么改",
+    "- 又犯和被纠正：页就在眼前为什么没照做，改成什么具体做法",
+    "- 系统和工具：哪里不顺手、该修什么",
+    "- 和人打交道：谁在等你的回音，哪句话可以说得更好",
+    "",
+  ].join("\n"),
+};

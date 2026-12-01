@@ -243,6 +243,49 @@ _sends.clear(); e = _reply_err(bvid="BVmine")
 check("reply：查不到自己 UID 就拒", e is not None and not _sends, str(e))
 act.video, act._send_reply, core.resolve_bvid, core.my_uid, core.get_cred = _saved
 
+# ---- comment_verify：置顶评论 / 风控（#0104 #0092）----
+def _rp(rpid, ctime=1000):
+    return {"rpid": rpid, "ctime": ctime, "like": 3, "content": {"message": "x"}}
+
+
+_MAIN_WITH_TOP = {"code": 0, "message": "0", "data": {
+    "replies": [_rp(111), _rp(112)],
+    "top": {"admin": None, "upper": _rp(32470631), "vote": None},
+    "top_replies": None}}
+
+
+class _FakeVideo:
+    def __init__(self, **kw): pass
+    async def get_info(self): return {"aid": 9001}
+
+
+def _verify(resp_fn, rpid=32470631):
+    saved = (act._get_json, act.video, core.get_cred, asyncio.sleep)
+    async def fake_get(url, jar):
+        return resp_fn(url)
+    async def nosleep(*a, **k): return None
+    act._get_json, act.video, core.get_cred = fake_get, type("V", (), {"Video": _FakeVideo}), (lambda **k: None)
+    act.asyncio.sleep = nosleep
+    try:
+        return run(act._verify_one("BV1qYyez9EkL", rpid, 0))
+    finally:
+        act._get_json, act.video, core.get_cred = saved[:3]
+        act.asyncio.sleep = saved[3]
+
+
+r = _verify(lambda url: _MAIN_WITH_TOP)
+check("verify：置顶评论（data.top.upper）算公开可见", r.get("status") == core.say("act._verify_one.1"), str(r))
+r = _verify(lambda url: _MAIN_WITH_TOP, rpid=112)
+check("verify：普通列表里的照旧可见", r.get("status") == core.say("act._verify_one.1"), str(r))
+
+
+def _risk(url):
+    raise ResponseCodeException(-352, "风控校验失败", {"code": -352})
+
+
+r = _verify(_risk)
+check("verify：-352 报 blocked，不报没查到", r.get("status") == "blocked" and r.get("code") == -352, str(r))
+
 print()
 print("全部通过" if not FAILS else f"{len(FAILS)} 个失败：{FAILS}")
 sys.exit(1 if FAILS else 0)

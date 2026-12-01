@@ -43,6 +43,14 @@ export default defineModule({
   senses: ["goals"],
   senseKinds: { always: ["goals"] },
   hooks: {
+    // the day's today-level goals and how they ended up, for the evening reflection's ledger
+    reflect: {
+      timeoutMs: 4000,
+      async run(m, day) {
+        const r = await m.run(GOALS, ["today", day], { timeoutMs: 4000 });
+        return r.code === 0 && !r.timedOut ? r.stdout.trim() : "";
+      },
+    },
     situation: {
       timeoutMs: 4000,
       async run(m) {

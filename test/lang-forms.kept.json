@@ -413,5 +413,33 @@
   "res": [
    "/[｜|]/"
   ]
+ },
+ {
+  "file": "src/voice/speakable.ts",
+  "why": "a class of characters (emoji with their joiners, variation selectors, skin tones, flags and the keycap mark: what a voice reads as a sound of its own); no word of a language",
+  "res": [
+   "/[\\p{Extended_Pictographic}\\p{Regional_Indicator}\\u{FE0F}\\u{200D}\\u{20E3}\\u{1F3FB}-\\u{1F3FF}]/gu"
+  ]
+ },
+ {
+  "file": "src/speech/line.ts",
+  "why": "marks and punctuation (closing and opening quotes in either width, the full-width colon); no word of a language",
+  "res": [
+   "/^[\\u300d\\u300f\\u201d\"\\u300c\\u300e\\u201c\\s]+/",
+   "/[\\uff1a:]/",
+   "/[\\uff1a:]\\s*$/",
+   "/^\\s*[\\u300c\\u300e\\u201c]/",
+   "/[\\u300d\\u300f\\u201d]/",
+   "/^[。！？!?，、,.…\\s]+/",
+   "/^\\s*[？?]+\\s*/"
+  ]
+ },
+ {
+  "file": "src/voice/session.ts",
+  "why": "a voicemail's or a carrier's recorded prompt (#0165): the language is the phone network's, not the role's, so both kinds are kept together whatever pack is in use",
+  "res": [
+   "/语音信箱|无法接通|暂时无法接听|不在服务区|留言/",
+   "/您(所)?拨打的|请[^，。！？]{0,8}留言|[嘀哔]声/"
+  ]
  }
 ]

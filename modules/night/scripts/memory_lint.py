@@ -628,7 +628,7 @@ def hh_corpus(day, names, db=None):
                 m = json.loads(meta or '{}')
             except ValueError:
                 m = {}
-            who = canon_of(names, str(m.get('from') or '')) if m.get('human') else '系统'
+            who = canon_of(names, str(m.get('from') or '')) if m.get('human') or m.get('voice') else '系统'
         elif kind in ('say', 'note'):
             who = ME
         for part in (text or '').splitlines():
@@ -1055,7 +1055,7 @@ class Lint:
         return not g or pron.lower() in PRON['they'] or (pron.lower() in PRON['he']) == (g == 'm')
 
     def line_topic(self, l):
-        """行首「小红书 TeaAddict：」这种：冒号前面出现的人名就是这一行说的人。"""
+        """行首「小红书 MikuAddict：」这种：冒号前面出现的人名就是这一行说的人。"""
         t = LIST_MARK.sub('', META_RE.sub('', l))
         t = re.sub(r'^\s*(?:\*\*)?(?:20\d\d-)?\d{1,2}-\d{1,2}(?:\s*[\d:x～~–-]+)*\s*', '', t)
         m = re.match(form('lintTopicHead'), t)

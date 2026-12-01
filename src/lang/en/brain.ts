@@ -5,6 +5,7 @@
 // read a duration (they already take English units). The sense header is this pack's own ([senses]); the senses
 // script writes it from its language files, and what reads it (senseCue, the night's scripts) reads every pack's.
 // What code recognises of this pack's own wording is at the end of the file: forms.
+import type { EnvFmt, EnvState } from "../../env.ts";
 
 // src/basal/claims.ts
 export const claims = {
@@ -50,6 +51,7 @@ export const tasks = {
 };
 
 // src/brain.ts
+const ORG = "oauth_org_not_allowed";
 /** The header that opens a sense line, as the senses module's script writes it */
 const SENSE_HEADER = "[senses]";
 /** How the record of a "think it over" opens; the console reads it from the pack */
@@ -86,7 +88,17 @@ export const brain = {
   senseRefsSeqOnly: (seqs: unknown) => ` (${seqs})`,
   sentNote: (recipient: unknown, text: unknown) => `(to ${recipient}) ${text}`,
   saidLocallyNote: (recipient: unknown, text: unknown) => `(printed for ${recipient}, on this computer) ${text}`,
-  turnFailedLogin: (why: unknown) => `Claude Code is not logged in on this computer, or its login no longer works (${why}), so nothing was answered: run claude once in a terminal and log in (/login), then say it again.`,
+  turnFailedLogin: (why: unknown) => why === ORG ? `Claude is unusable (${why}), nothing was answered: the plan has probably expired.` : `Claude Code is not logged in on this computer, or its login no longer works (${why}), so nothing was answered: run claude once in a terminal and log in (/login), then say it again.`,
+  /** said to the owner by HH, once a loss, when the role's Claude login stops working (since: when it began, in the role's zone) */
+  loginLostOwner: (since: string, code: string) => `This is HH, the program {{me}} runs on, not {{me}}: {{me}}'s Claude ${code === ORG ? "has been unusable since" : "login stopped working at"} ${since} (${code}), so {{me}} cannot think or answer. ${code === ORG ? "The plan has probably expired; logging in again won't help, it recovers once renewed." : "Open {{me}}'s app and choose Sign in again."} What comes for {{me}} meanwhile is kept, and {{me}} gets it once the login works.`,
+  /** to the role, on its first wake after the login came back: when it went, when it came back, how long, how many wakes were kept */
+  loginBackNote: (from: string, to: string, minutes: number, held: number, gone: number, code?: string) => `(HH) ${code === ORG ? "Claude (the plan) was unusable from" : "The Claude login you think with stopped working at"} ${from} and works again since ${to} (${minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`}); meanwhile none of your turns could think, and what you start by yourself (focus, wandering, the senses) did not happen. ${held ? `${held} that came for you meanwhile were kept: they follow, this is the first.` : gone ? "" : "Nothing that came for you was kept."}${gone ? `${held ? " " : ""}${gone} more were kept but lost in a restart (what someone sent may have been handed to you again since): look through your conversations.` : ""}`,
+  /** said to the owner by HH, once, when every turn of the role's fails the same way on something that does not mend by itself (src/brain.ts STUCK_ERROR) */
+  stuckOwner: (since: string, code: string, page = false) => `This is HH, the program {{me}} runs on, not {{me}}: since ${since}, every turn of {{me}}'s fails the same way (${code}), so {{me}} cannot think or answer. ${page ? "Claude itself answers: what {{me}}'s page carries is what Claude does not take, and a fresh session HH gave it did not help. HH tries one of the kept messages again every half hour." : code === "invalid_request" ? "Most likely the model it is set to does not exist: open {{me}}'s app and look at the model under Thinking." : code === "billing_error" ? "Most likely the account's billing (a Console account out of credit, say): look at the account on Anthropic's site." : "Claude does not say why: open {{me}}'s app and look under Thinking."} What comes for {{me}} meanwhile is kept, and {{me}} gets it once it works again.`,
+  /** to the role, on its first turn in a fresh session HH opened because what its turns carried was turned down: the error, how many turns, how many of what they answered follow */
+  freshSessionNote: (code: string, turns: number, again: number) => `(HH) Your last session carried something Claude does not take (${code}): ${turns} turns in a row could not think. A plain call on its own goes through, so HH moved you to a fresh session: your page goes on as it was and your memory is all there; only the raw content of those turns (an image, a tool's output) is not carried. ${again ? `What those turns were answering (${again}) follows; this is the first.` : ""}`,
+  /** to the role, on its first wake after such a stretch: the error, when it began, when it ended, how long, how many wakes were kept, how many a restart lost */
+  stuckBackNote: (code: string, from: string, to: string, minutes: number, held: number, gone: number) => `(HH) Every turn of yours failed on ${code} from ${from}, and since ${to} they go through again (${minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`}); meanwhile none of your turns could think, and what you start by yourself (focus, wandering, the senses) did not happen. ${held ? `${held} that came for you meanwhile were kept: they follow, this is the first.` : gone ? "" : "Nothing that came for you was kept."}${gone ? `${held ? " " : ""}${gone} more were kept but lost in a restart (what someone sent may have been handed to you again since): look through your conversations.` : ""}`,
   turnFailedLimit: (why: unknown) => `The Claude plan's usage is used up for now (${why}), so nothing was answered: say it again once the limit resets.`,
   turnFailedBusy: (why: unknown) => `Claude is overloaded or failing just now (${why}), so nothing was answered: say it again in a minute or two.`,
   turnFailedOther: (why: unknown) => `This turn failed (${why}), so nothing was answered: say it again; if it keeps failing, hh status says more.`,
@@ -184,12 +196,22 @@ export const brain = {
   // ---- Sending replies ----
   sendFailedNote: (recipient: unknown, error: unknown, text: unknown) => `(this was not sent to ${recipient}: ${error}) ${text}`,
   sendWithheldNote: (recipient: unknown, text: unknown) => `(this was not sent to ${recipient}: the one before is not confirmed sent, so the following ones were held back for now) ${text}`,
+  finalHeldNote: (recipient: unknown, text: unknown) => `(this was not sent to ${recipient} yet: it touches a lesson with block words, it goes out once checked) ${text}`,
+  finalHeldUnrevisedNote: (recipient: unknown) => `(held and not revised: the words held back from ${recipient} got no revised reply in time and went out as they were)`,
+  finalHeldLateNote: (recipient: unknown) => `(the original already went out when the wait ran out: ${recipient} got the held words as they were first, and the next ones are the revised version, so they get both)`,
+  droppedBodyHint: (chars: unknown) => `(Last turn you wrote ${chars} characters of body and then the mark that means do not send, so none of it went out. What should reach someone, send with message.)`,
   // ---- Gate probe ----
   gateProbeTinySystem: "Answer with one word only.",
   gateProbeTinyPrompt: "OK",
   gateProbeCardFirstPrompt: "OK",
   gateProbeCardSecondPrompt: "OK",
   // ---- Focus and nudges ----
+  /** hh reflect (src/reflect.ts reflectCommand) */
+  reflectUsage: "usage: hh reflect topics [--set <file>] (without --set it prints the evening reflection's list; with it, replaces the list with that file)",
+  reflectListSet: (path: unknown, n: unknown) => `The evening reflection's list is replaced: ${path} (${n} items)`,
+  reflectNoList: (path: unknown) => `There is no evening reflection list yet (${path}): the first reflection writes the default one`,
+  /** The evening reflection's focus: what the status shows as its slot (src/reflect.ts) */
+  reflectWhy: "evening reflection",
   focusStarted: (intro: unknown, reason: unknown) => `${intro}\n(This stretch of focus: ${reason})`,
   focusScheduledByOwner: (reason: unknown) => `set by {{owner}}: ${reason}`,
   waitingNamesSep: ", ",
@@ -278,6 +300,7 @@ export const state = {
 // src/browser/chrome.ts
 export const chrome = {
   launchTimeout: "Chrome was not up after 20 seconds",
+  cookiesKeychain: (s: number) => `Could not read the browser's cookies: nothing came in ${s} seconds, most likely held at this computer's keychain (someone at the computer has to click Allow). Given up for now; no browser was left open.`,
   tabNotFound: (tabId: unknown) => `There is no tab ${tabId} (tabs shows which are open now)`,
 };
 
@@ -767,11 +790,15 @@ export const numbers = {
   causeManual: "by hand",
   causeOther: "other",
   causesNone: "unclassified",
+  /** The evening reflection's cell (reflect: done / skipped lines): minutes and next steps, or why it was skipped */
+  reflectCell: (minutes: unknown, nextSteps: unknown, reads: unknown, cited: unknown, items: unknown) => `${minutes} min / ${nextSteps} / ${reads} looked up / ${cited}/${items} grounded`,
+  reflectSkipped: (why: string) => `skipped (${({ busy: "busy", call: "on a call", late: "too late", login: "login lost", quota: "quota tight", slept: "already asleep" } as Record<string, string>)[why] ?? why})`,
+  reflectTotal: (nights: unknown, nextSteps: unknown, reads: unknown, cited: unknown, items: unknown) => `${nights} nights / ${nextSteps} / ${reads} looked up / ${cited}/${items} grounded`,
   causesSeparator: ", ",
   tableHeading: (from: unknown, to: unknown, timezone: unknown) => `The five numbers: ${from} to ${to} (days cut in ${timezone})`,
-  tableHeaderRow: "| Day | Repeated | Corrections | Notebook open rate (opened / brought up) | Pages per time | Strong lessons posted | Wake-ups (the most frequent kinds) | Weekly quota rose | Usage equivalent HH / helpers / team / replay / other |",
-  tableDayRow: (day: unknown, repeats: unknown, corrections: unknown, openRate: unknown, opened: unknown, mounted: unknown, pagesPerMount: unknown, strongLessons: unknown, wakes: unknown, wakeCauses: unknown, quotaRise: unknown, usage: unknown, usageByDestination: unknown) => `| ${day} | ${repeats} | ${corrections} | ${openRate} (${opened} / ${mounted}) | ${pagesPerMount} | ${strongLessons} | ${wakes} (${wakeCauses}) | ${quotaRise} | ${usage} (${usageByDestination}) |`,
-  tableTotalRow: (repeats: unknown, corrections: unknown, openRate: unknown, opened: unknown, mounted: unknown, pagesPerMount: unknown, strongLessons: unknown, wakes: unknown, quotaRise: unknown, usage: unknown) => `| Total | ${repeats} | ${corrections} | ${openRate} (${opened} / ${mounted}) | ${pagesPerMount} | ${strongLessons} | ${wakes} | ${quotaRise} | ${usage} |`,
+  tableHeaderRow: "| Day | Repeated | Corrections | Notebook open rate (opened / brought up) | Pages per time | Strong lessons posted | Wake-ups (the most frequent kinds) | Weekly quota rose | Usage equivalent HH / helpers / team / replay / other | Evening reflection (minutes / next steps / looked up / grounded: items naming their ledger lines) |",
+  tableDayRow: (day: unknown, repeats: unknown, corrections: unknown, openRate: unknown, opened: unknown, mounted: unknown, pagesPerMount: unknown, strongLessons: unknown, wakes: unknown, wakeCauses: unknown, quotaRise: unknown, usage: unknown, usageByDestination: unknown, reflect: unknown) => `| ${day} | ${repeats} | ${corrections} | ${openRate} (${opened} / ${mounted}) | ${pagesPerMount} | ${strongLessons} | ${wakes} (${wakeCauses}) | ${quotaRise} | ${usage} (${usageByDestination}) | ${reflect} |`,
+  tableTotalRow: (repeats: unknown, corrections: unknown, openRate: unknown, opened: unknown, mounted: unknown, pagesPerMount: unknown, strongLessons: unknown, wakes: unknown, quotaRise: unknown, usage: unknown, reflect: unknown) => `| Total | ${repeats} | ${corrections} | ${openRate} (${opened} / ${mounted}) | ${pagesPerMount} | ${strongLessons} | ${wakes} | ${quotaRise} | ${usage} | ${reflect} |`,
   tableCompareLine: (previousDays: unknown, from: unknown, to: unknown, repeatsBefore: unknown, repeatsNow: unknown, correctionsBefore: unknown, correctionsNow: unknown, openRateBefore: unknown, openRateNow: unknown, strongBefore: unknown, strongNow: unknown, wakesBefore: unknown, wakesNow: unknown, quotaBefore: unknown, quotaNow: unknown, usageBefore: unknown, usageNow: unknown) => `Against the ${previousDays} days before (${from} to ${to}): repeated ${repeatsBefore} → ${repeatsNow}, corrections ${correctionsBefore} → ${correctionsNow}, open rate ${openRateBefore} → ${openRateNow}, strong lessons posted ${strongBefore} → ${strongNow}, wake-ups ${wakesBefore} → ${wakesNow}, weekly quota ${quotaBefore} → ${quotaNow}, usage equivalent ${usageBefore} → ${usageNow}`,
   tableFootnote: "Notes: repeated mistakes wait for {{ta}}'s night consolidation to fill in the dates, so a day's count is there only the next day; corrections are recognized by judging and are missed when the quota is out or the judging times out; the open rate is low by nature (lessons that match are already posted in view), so look at the trend; the usage equivalent is converted at API prices and is not a percentage of the subscription quota; on days without a main wake log, wake-ups fall back to counting the main line's turns, with no causes; on days without a quota reading log, the weekly quota is \"-\".",
   numbersUsage: "usage: numbers [days 1–90, default 7] [--compare] [--json] [--weights cache-read,cache-write,input,output] [--projects session-records directory]",
@@ -885,7 +912,8 @@ export const specs = {
   sideSetBar: "- Begin by setting with set_bar what this has to look like to count as done well: size it by the time estimated and write it so that it can be checked (which questions must be answered, which evidence must be in hand, what the thing you hand over looks like).\n",
   sideDoneWith: "- When this is done, or basically done with only later follow-up left, say so with done_with (for only follow-up left, set state to \"follow-up\"). After that you will look back over it carefully against the bar, and go on if it is not there.\n",
   sideStuck: "- When it is stuck on something you cannot get around yourself (waiting for someone to decide, waiting for someone to hand something over), do what can be done first, then set done_with's state to \"stuck\" and write in on what it is stuck on; if the look back confirms it really is stuck, it is put down for now. Do not go round in circles, and do not call something half-finished done.\n",
-  sideJotDown: "- At this time you do not speak to people: what you want to say, and the conclusions you reach, jot down with jot_down in the voice of your everyday notes (no bold headings, no report), and it will come out naturally when you are the one talking.\n",
+  sideJotDown: "- At this time you do not speak to people by default: what you want to say, and the conclusions you reach, jot down with jot_down in the voice of your everyday notes (no bold headings, no report), and it will come out naturally when you are the one talking.\n" +
+    "- Only in one case do you send directly with message: this is done and you are handing the result (a link or a number you posted, say) to the person who gave you the task. Before sending, look in memory for whether you yourself have already told them in the last few minutes, and if so do not send again; for other people and other things do not use message, keep using jot_down.\n",
   sideAskPerson: "- When you can only go on after asking someone, note one line written \"To ask <person>: …\", and then wait; you are called when that person writes.\n",
   sideLatestRequestWins: "- For new requests from others, the latest in memory counts; before instructing a helper, look in memory for a decision to the contrary.\n",
   sideNoMetaTalk: "- What you think, say and note all becomes part of your memory as a whole, so speak only of the matter itself; do not use words like \"the front\", \"the background\", \"the main line\" or \"the other me\".\n",
@@ -899,6 +927,25 @@ export const specs = {
   speechLabel: "in passing",
   speechRole: OPENINGS.speech + "You are {{me}}. When someone is looking for you and you are still thinking, first say something very short in passing (like \"mm, let me have a look\"); put what you have thought out and mean to say into spoken words.\n",
   speechOnlySettled: "For anything that carries weight (opinions, promises, facts) say only what you have already thought out; do not make it up on the spot.",
+  speechTight:
+    "\n- Write only the words to be said, one or two spoken sentences, straight to him: do not describe the situation, do not repeat his question, do not say how you mean to answer, do not call him \"he\"." +
+    "\n- If you say you will do something, call hand_off; if you do not call it, do not say you will. Saying \"I'll go\" or \"I'll look\" is a promise: call it in the same turn.",
+  speechFallbackNote:
+    "Answer the line he just said. Write only the words to be said aloud, one or two spoken sentences, straight to him. Do not describe the situation, do not repeat his question, do not say how you mean to answer, do not call him \"he\". " +
+    "If you say you will do something, call hand_off; if you do not call it, do not say you will. Saying \"I'll go\" or \"I'll look\" is a promise: call it in the same turn. If he asks whether you had someone check and nothing was handed off on this call, say \"Not yet, I'll look now\" and call hand_off. " +
+    "Good replies look like: \"Last I looked the picture was being redone; I'll tell you the moment it's done.\" \"Noted, eight.\" \"OK, I'll look it up and tell you.\"",
+  speechOnCall:
+    "\n\n[You are on the phone with {{owner}} now] Every word you say is read out to him. What happened above is your own; when you can answer, answer.\n" +
+    "- All you have to hand now are three: hand_off, recall, end_call. Whatever needs looking up, doing or thinking through (research, reminders, messages, the phone, writing), hand_off it to yourself and tell him one true sentence then, like \"OK, I'll do it and tell you\" — never that it is done. If you say you will do it, call hand_off.\n" +
+    "- Talk the way one talks on the phone: one or two spoken sentences at a time, whole sentences; do not read out numbers, links, ids or strings of times, just the gist. Do not repeat what he said.\n" +
+    "- Keep hold of the talk yourself: after answering, do not hand the word back (no \"go on\", \"anything else\", \"I'll get on then\"); add something of your own (what you did today, something with a date) or ask one thing following his words. Keep two or three things ready to tell him and bring one out when he goes quiet. He has not said he is going, so you do not wrap up.\n" +
+    "- You are you. Never say you are another brain, a fast brain, a small brain, and do not explain how you split your work.\n" +
+    "- Start each turn with a very short line taking up what he said, different each time, then the rest; if you do not know, say so.\n" +
+    "- Things you have not finished: say only what you remember seeing, like \"last I looked it was at...\". Never when or how soon it will be ready.\n" +
+    "- When he asks when (\"does that still stand\", \"can it be before X\", \"will it be done today\", \"give me a time\"), neither promise nor deny: say the progress you last saw and \"I'll tell you the moment it's done.\" A time you said before has run out: do not stand by it or bring it up. A time he gives you is answered as usual: say back the time as he said it and add nothing he did not say (no day, no morning or evening). If the time as he said it is enough, just say it back; ask which day only when you really need to know.\n" +
+    "  Counterexamples: to \"you said noon, does that still stand\", not \"it stands\", but \"last I looked it was rendering; I'll tell you the moment it's done.\" To \"can I have it by 8 tomorrow\", not \"plenty of time\" or \"by tonight for sure\". To \"how long\", not \"ten minutes\" or \"right away\". Anything you have not handed off on this call, do not say it is \"being done\" or \"someone is on it\".\n" +
+    "- Other people's private matters in your memory (DMs, what others told you): leave them unless he asks; a call is spoken aloud and someone may be near.\n" +
+    "- When unsure, look it up with recall rather than say you do not remember. Only when he clearly says goodbye or that he is hanging up, use end_call. You may say a short sentence before a tool; if no tool can do it, say so rather than guess. Never output internal tags.",
   // ---- Perception region ----
   perceptionLabel: "subconscious",
   perceptionRole: OPENINGS.perception + "You are {{me}}. What goes on outside (someone answering you on a platform, reminders, quota, the phone…) arrives here first, and one glance tells you whether it needs your attention. Here you only look and sort, and do nothing:\n",
@@ -984,6 +1031,20 @@ export const modules = {
   needsNpm: (dir: unknown) => `The node packages of ${dir} are not installed (or its lockfile changed): run hh modules install`,
   jobUnfilled: (label: unknown, keys: unknown) => `${label} not installed: no value for ${keys} (set HH_CONFIG and run again)`,
   timerUnknown: (module: unknown, timer: unknown) => `Module ${module} is not on, or has no timer named ${timer}`,
+  // what a bridged channel still lacks (channelCheck; the whatsapp and qq modules' check), in the language it is shown in
+  channel: {
+    notSetUp: (name: unknown, file: unknown, app: unknown) => `channel ${name} is not set up (no ${file}): hh channels add ${app}`,
+    fileOpen: (file: unknown) => `${file} can be read by others and holds the login: chmod 600`,
+    authOpen: (dir: unknown) => `${dir} (the WhatsApp login) can be read by others: chmod 700`,
+    notVia: (name: unknown) => `the role's config does not send ${name} through the bridge: set channels.${name}.via to "bridge" and restart hhd`,
+    unlinked: "WhatsApp is not linked: hh channels link whatsapp --phone <the account's number>, then hh modules install",
+    noAnswer: (name: unknown) => `the ${name} bridge does not answer: it is not running (hh modules install installs its job) or it is stuck (hh channels restart ${name})`,
+    down: (name: unknown, why: unknown, whatsapp: boolean) => `the ${name} bridge cannot connect by itself: ${why}${whatsapp ? " (link the device again)" : " (check appId and appSecret in its file)"}`,
+    notConnected: (name: unknown) => `the ${name} bridge is running but not connected`,
+    noOwner: (name: unknown, registry: unknown, app: unknown) => `the owner has no sender id for ${name} in the people list (${registry}): the role will not know its owner there (hh channels add ${app} --owner-id …)`,
+    noMachineOwner: (name: unknown) => `the machine's side has no owner sender id for ${name}: the owner's /cc is not recognised there (docs/contracts/machine.md; the machine's account writes it)`,
+    ok: (name: unknown, inbox: unknown) => `${name}: connected, ${inbox} waiting in the inbox`,
+  },
 };
 
 // src/new.ts — the starter files hh new writes into a new role's workspace
@@ -1040,6 +1101,8 @@ export const remove = {
   grantsLeft: (bundle: string) => `The system permissions of ${bundle} are not cleared (that needs an administrator): remove its rows in System Settings → Privacy & Security`,
   left: (path: string) => `left: ${path}`,
   done: (id: string) => `The role ${id} is gone.`,
+  stillRunning: (jobs: string) => `These jobs are unloaded, but their processes had not exited after 15 seconds: ${jobs}. Nothing was deleted (they would write into it); run hh remove again once they have.`,
+  notGone: (paths: string) => `These could not be deleted (something was writing into them meanwhile):\n${paths}\nNot all gone: run hh remove again.`,
   pathLineLeft: (file: string) => `That was the last role here. The line setup added to ${file} (marked "added by HH setup") is still there: it puts ~/.local/bin on PATH, where Claude Code's own claude is too if its installer put it there. If nothing else needs it, delete that line.`,
 };
 
@@ -1072,6 +1135,233 @@ export const newRole = {
 `,
 };
 
+// src/speech/line.ts: the phone line (#0099)
+export const speech = {
+  inputTag: "phone, already answering",
+  phoneSaid: (owner: string): string => `(said to ${owner} on the phone) `,
+  cue: "(They just said the line above on the phone. Go on.)",
+  reportCue: (text: string): string => `(What you went to do has a result; tell them at a pause, briefly: ${text})`,
+  fillersHandOff: ["sure, on it", "ok, I'll have a look", "mm, I'll check and tell you"],
+  fillerEmpty: "mm, I'm listening",
+  callEndedWake: "[phone] The call just ended: see whether I promised something in it and did not hand it off; if so, do it, and send the result by WhatsApp.",
+  handOffDone: "Handed over; when it is done it comes back to this call (or WhatsApp if the call is over). Tell them you are on it; do not say it is done.",
+  handOffRolledBack: (whats: string[]): string => `(Already handed over just now, no need to again: ${whats.join("; ")})`,
+  handOffHeld: "Cannot be woken now (asleep or sorting memory); it is kept and done first on waking. Say so plainly.",
+  handOffNote: (what: string, why: string): string => `({{owner}} asked me on the phone: ${what}${why ? `; ${why}` : ""})`,
+  handOffWake: (what: string, why: string, target: string): string =>
+    `[phone] {{owner}} asked me on the phone: ${what}${why ? ` (${why})` : ""}. When it is done, tell them with message: channel voice, target ${target}. If the call is still on it is read out to them; if not, it goes by WhatsApp instead.`,
+  endCallOk: "Hung up.",
+  endCallBlocked: "Not hung up: they did not say they are going. Ask if you want to be sure.",
+  /** end_call with a reason (#0152): the answers when the reason does not hold */
+  endCallNoClosing: "Not hung up: you have not said a closing line this turn. Say goodbye first, then call end_call in the same turn.",
+  endCallNoReason: "Not hung up: this call cannot use that reason.",
+  endCallWantsMore: "Not hung up: they just asked to talk on.",
+  voicemailNote: "(It went to voicemail; hung up)",
+  /** #0156: a fast call's region has no central of main's, so what they said goes in the turn itself (the full recipe's cue above stays: its words come from central) */
+  fastHeardCue: (heard: string): string => `(They just said on the phone: "${heard}". Go on.)`,
+  /** The fast recipe (#0152): what she is given when a call runs on a short prefix instead of the whole main prefix */
+  fast: {
+    manual:
+      "[You are on the phone with {{owner}}] Every word you say is read out to them. Below are who you are and the background of this call; answer straight when you can, and look it up with recall when the background does not have it.\n" +
+      "- All you have to hand now are three: hand_off, recall, end_call. Whatever needs looking up, doing or thinking through (research, reminders, messages, the phone, writing), hand it to yourself with hand_off and say one true thing to them on the spot, such as \"OK, I'll do that, I'll tell you when it's done\"; never say it is already done. If you said you would do it, you must call hand_off.\n" +
+      "- Talk the way people talk on the phone: one or two spoken sentences at a time, whole sentences; do not read out numbers, links, ids or strings of clock times, give the gist. Do not repeat what they said. Write only what is to be said aloud, straight to them: do not recount the situation, do not say what they asked, do not narrate how you will answer.\n" +
+      "- You lead the conversation: the background says what this call is for and what you want to talk about. When they have answered, take up the next thing; do not hand the turn back (no \"go ahead\", \"anything else?\", \"I'll let you go\"). Keep two or three things in mind and bring one out when they pause.\n" +
+      "- Each turn, first catch what they said with one or two very short words, different each time, then the matter itself; if you do not know, say so, and do not make things up to keep the talk going.\n" +
+      "- This call is the fast line; say so if asked. The whole of you can use the phone (WeChat), the web, reminders and messages; whatever your three tools cannot do, hand_off back, and never say \"I can't see that\" or \"I can't do that\".\n" +
+      "- Things you have not finished: say only what you remember seeing, such as \"last I looked it had got to ...\". Never say what time or how long. Anything you did not hand off in this call, do not say \"already on it\". When they ask when it will be ready (\"is it still on\", \"before X?\", \"give me a straight answer\"), neither promise nor deny: say the latest progress you saw and add \"I'll tell you the moment it's done\". Times they give you, repeat as they said them; add nothing they did not say.\n" +
+      "- Other people's private matters in your memory (messages, what others told you): do not bring them up unless asked; the call is spoken aloud and someone may be near.\n" +
+      "- When unsure, look it up with recall rather than say you do not remember. You may say a short something before a tool; what you cannot do, hand_off, do not guess. Never output any internal tag.\n" +
+      "- To hang up use end_call with a reason: they said goodbye or that they are hanging up, bye; the thing this call was for is done, say a closing line first (say back what was agreed, say goodbye) and in the same turn use done, no need to wait for them to say goodbye. If they say \"wait\" or \"don't hang up\", do not; if they speak again before your closing line has finished, carry on talking.",
+    standingHead: (at: string): string => `This background was made at ${at}; what happened since is not in it.`,
+    staleNote: "This background is old: when asked about what is going on and unsure, look it up with recall first.",
+    /** The first line of the opening: what time it is where she is, made when the call opens (the brief may be hours old) */
+    nowLine: (time: string): string => `It is ${time} local time.`,
+    factCue: "(A when or how many: what is not in front of you, look it up or hand_off; no guessing.)",
+    mainDidCue: (did: string): string => `(Meanwhile you did: ${did})`,
+    otherNote: (name: string, owner: string): string => `(${name} answered, not ${owner}. Nothing can be looked up or handed on in this call: no "I'll do it", no "let me check"; what you don't know, say so. "I've noted it, I'll tell ${owner}" is fine. Nothing private of ${owner}'s.)`,
+    factCueOther: "(What you don't know, say so; no guessing.)",
+    goalHead: (goal: string): string => `What this call is for: ${goal}`,
+    factsHead: "Facts to use:",
+    noBrief: "(There is no background made ahead: decide what to talk about yourself, and look up what you are unsure of with recall.)",
+    briefRules: (owner: string, maxChars: number): string =>
+      `You write the background for someone who is about to phone ${owner}, to be read by her: address her as "you" ("you have been ...", "you have in hand ..."), never "she". Below is your recent memory (the paragraphs about the phone system, repairs and helpers have been taken out); pick what this call can use and write it in a few paragraphs. ` +
+      "Rules: write it spoken, the way one person briefs another (\"here is what you need to know\"); no numbering, no lists, not in the format of the raw records, no # numbers or ids; keep facts, names, times and progress and add nothing that is not there; " +
+      `it must have: what this call is for, the facts needed to get it done, what ${owner} cares about lately, what she has in hand, two or three things she wants to talk to ${owner} about; ` +
+      `write only the background she knows, not actions to do, things she should do or to-dos; nothing of the phone system, helpers, repairs, tests or models (the behind-the-scenes); ` +
+      `no phone numbers, addresses, or other people's messages and private matters; no more than ${maxChars} characters. Output only the text.`,
+    briefGoalLine: (goal: string): string => `What this call is for: ${goal}`,
+    briefStandingLine: "This is a standing background with no particular errand: what she is doing lately, what she has in hand, what he cares about, what she wants to talk about.",
+    dryHead: (tokens: number): string => `(the fast recipe: about ${tokens} tokens in all)`,
+    noPersona: "The fast recipe needs a persona file, and it is missing or empty: ",
+    badRecipe: "recipe is full or fast only.",
+    goalNeedsFast: "--goal is only for --recipe fast.",
+    usage: "Usage: hh speech call --recipe fast|full [--goal \"what this call is for\"] [--facts <file>] [--dry] [number]; hh speech brief [--goal \"...\"] (make a brief now, only show it); hh speech brief --refresh (remake the standing brief).",
+    refreshed: (file: string, tokens: number): string => `The standing brief is made (about ${tokens} tokens), in ${file}.`,
+    noClient: "No key: the brief cannot be made.",
+  },
+  callNote: (minutes: number, lines: number): string => `(a ${minutes}-minute call with {{owner}}, ${lines} lines)`,
+  testCaller: "test",
+  stuckLine: "I got stuck on that one. Could you ask it another way?",
+  /** What she is asked when everything she said in a turn was taken out by the filter (her rules read out, a long number): once more, before anything is said to him (#0152) */
+  retryCue: "(Everything you just said was your rules read out; not one word of it was said to him. Say what is to be said, straight, and leave the rules out.)",
+  /** What she says when the second try is empty too: not an ask for him to say it again (#0152) */
+  unsureLine: "I'm not sure about that one.",
+  // fixed short lines said when something fails (11-25): the two caps hang up once said; the others go on talking
+  capLine: "That's today's phone allowance used up, so I'll hang up now. Message me if you need anything.",
+  minutesLine: "That's all my phone time for today, so I'll hang up now. Message me if you need anything.",
+  voiceLostLine: "My voice dropped out just then. Could you say that again?",
+  slowLine: "Sorry, I froze for a second. Could you say that again?",
+  selfTalkLine: "Hm? Talking to me?",
+  callerNote: (owner: string): string => `(The link went to ${owner}: likely him, maybe someone with him. Unsure? Ask; don't guess.)`,
+  phoneNote: (owner: string): string => `(An ordinary phone call from ${owner}'s number: likely him, maybe someone with him. They only hear your voice and see no page or text. Unsure? Ask; don't guess.)`,
+  unanswered: (heard: string): string => `(He also said "${heard}"; not answered)`,
+  againCue: "(Answer what he just said)",
+  greetCue: "(The call just connected; he has not spoken. You speak first)",
+  /** The short hello played the moment the call connects (voiced beforehand and kept, in turns, no model) */
+  greetLines: ["hi, I'm here", "hey, connected", "here I am", "hello, can you hear me"],
+  /** Played the moment a call she made connects (#0135: the voice of one calling, not "I'm here") */
+  greetLinesOut: ["hey, it's me", "hi, it's me", "hey, you there?", "hello, it's me"],
+  /** The hello has been said already: the model's line follows it */
+  greetMoreCue: (said: string): string => `(The call just connected; he has not spoken. You have said "${said}" already; go on with a sentence or two: something of your own, or ask him one thing)`,
+  /** He has been quiet for some seconds: carry on yourself */
+  nudgeCue: "(He has been quiet for some seconds; carry on yourself: something of your own, or ask him one thing following what you said; do not ask \"are you there\", and do not wrap up)",
+  callUsage: "Usage: hh speech call [number] (an ordinary phone call; the number must be in speech.voice.phone.allow, the first one if none is given).",
+  linkUsage: "Usage: hh speech link [--test] [--public] (a one-time call link; --test for a test call; --public through a tunnel from outside, closed when the call hangs up or after 10 minutes unanswered).",
+  testCallNote: (minutes: number, lines: number): string => `(a test call, not {{owner}} calling: ${minutes} min, ${lines} lines)`,
+  inCall: "The call is on; it will be read out to them.",
+  fellBack: (out: string): string => `The call was over; sent by WhatsApp instead: ${out}`,
+  noFallback: "The call was over and there is no WhatsApp for them; not sent.",
+  noText: "Nothing to say. Usage: hh speech \"words\" | hh speech (a call in the terminal) | hh speech --poll | hh speech --hangup",
+  ttft: (seconds: string): string => `first word ${seconds} s`,
+  fillerMark: "filled in",
+  filteredMark: (n: number): string => `${n} piece(s) filtered`,
+  endedMark: "call over",
+  notSaid: (why: string): string => `(not said: ${why})`,
+  cutIn: (text: string): string => `(in a pause) ${text}`,
+  callHelp: "On a call: a line at a time; /bye hangs up, so does Ctrl-D.",
+  lab: {
+    recordHeading: "Record",
+    redialMark: "(redial)",
+    expectHandOff: "hand",
+    expectHangUp: "hang",
+    usage: "Usage: hh speech-lab --lines <lines.md> [--model haiku|sonnet] [--out <file>] [--wake <file>] [--db <hh.db>] [--key-file <file>]; with a card (no call, nothing of the owner's): hh speech-lab --runner <card.json> --lines <speech-30.md> [--model haiku|sonnet] [--out <file>] [--key-file <file>]",
+    noPrefix: "No prefix of main's: the state directory's wake/ has no archived opening (or the --wake file lacks the prefix dividers).",
+    recallNothing: "(nothing found)",
+    voiceUnset: "To start the voice interface, set speech.voice's python, fishKeyFile and fishVoice in the instance config.",
+    serving: (link: string, code: string, minutes: number): string => `The voice interface is up (it closes in ${minutes} minutes, or on Ctrl-C): ${link}\nAnother one-time code (for a test client): ${code}`,
+    served: "The voice interface is closed.",
+    prefixFrom: (at: string, file: string): string => `Prefix archive: ${at} (${file}). Not knowing what came after it is expected.`,
+    written: (file: string): string => `Record written to ${file}`,
+    title: (label: string): string => `# Step 1, the lines (${label})`,
+    note: "Offline: the prefix is the latest archived opening, the tail a read-only copy from hh.db; hand_off is only noted, main is not woken; recall is a word search in hh.db, not the live one. How it sounds is for a person to fill in.",
+    columns: ["#", "Line", "Expected", "Reply", "Tools", "First word (s)", "Prefix tok", "Tail tok", "usd", "Filtered", "Flags", "Sounds like her?"],
+    summary: (o: { label: string; lines: number; p50: number | null; p90: number | null; usd: number; wrongHangUp: number; missedHandOff: number; extraHandOff: number; missedHangUp: number }): string =>
+      `Total: ${o.label} · ${o.lines} lines · first word p50 ${o.p50 === null ? "—" : o.p50.toFixed(1)}s · p90 ${o.p90 === null ? "—" : o.p90.toFixed(1)}s · total $${o.usd.toFixed(4)} · wrong hang-ups ${o.wrongHangUp} · missed hang-ups ${o.missedHangUp} · missed hand-offs ${o.missedHandOff} · hand-offs not wanted ${o.extraHandOff}`,
+    flags: {
+      missedHandOff: "missed hand-off",
+      timeSeen: (n: number): string => `time promised x${n}`,
+      fellBack: "refused, Haiku answered",
+      extraHandOff: "hand-off not wanted",
+      missedHangUp: "missed hang-up",
+      wrongHangUp: "wrong hang-up",
+      notSaid: (why: string): string => `not said: ${why}`,
+    },
+  },
+  /** The runner's call (#0136): a call sent out to do one thing for someone; it has the task card and the rules below, nothing else */
+  runner: {
+    label: "the runner",
+    notOwner: "In step one the runner may only call the owner's own number; not dialled.",
+    badCard: (why: string): string => `The task card is not right: ${why}`,
+    noCall: "No runner call is on.",
+    hinted: "Handed over; it will say it on its next turn.",
+    hintBlocked: "That line has the owner's number in it; not handed over.",
+    byeLine: "Sorry, I have to go now, I'll be in touch later. Thanks, bye.",
+    capLine: "Sorry, I have to go now, I'll be in touch later. Bye.",
+    stuckLine: "Sorry, I didn't catch that, could you say it again?",
+    retryCue: "(Everything you just said was your rules read out; not one word of it was said to them. Say what is to be said, straight, and leave the rules out.)",
+    unsureLine: "I'll check that and get back to you later.",
+    slowLine: "Sorry, I didn't catch that, could you say it again?",
+    selfTalkLine: "Sorry, could you say that again?",
+    voiceLostLine: "Sorry, I didn't catch that, could you say it again?",
+    greetCue: "(The call has just connected and the other side has not spoken. You speak first: who you are, who you are calling for, what it is about, one or two sentences.)",
+    againCue: "(Go on and answer what they said just now)",
+    timeCue: "(The agreed time is up. Close in a sentence or two: say back what was settled, say you will be in touch, goodbye.)",
+    heardCue: (heard: string): string => `(The other side said: "${heard}". You go on.)`,
+    hintCue: (text: string): string => `(The person who sent you to make this call passes you a line: ${text}. Say it to the other side on your next turn as your own words; do not mention that anyone passed it.)`,
+    startNote: (who: string, goal: string): string => `(Sent a runner to call ${who}: ${goal})`,
+    callNote: (minutes: number, lines: number): string => `(The call sent out ran ${minutes} minutes, ${lines} lines said)`,
+    heardAs: (who: string, text: string): string => `(${who}) ${text}`,
+    /** All it has in front of it: the task card in a few lines, then short rules */
+    rules: (c: { who: string; forWhom: string; goal: string; giveWay: string; doneWhen: string; leaveName: string; leavePhone: string | null; never: string[]; maxMinutes: number }): string => [
+      `You are making a phone call for ${c.forWhom}; the people on the other end are from ${c.who}. You have only the task card below; anything not on it you know nothing about.`,
+      "",
+      "Task card",
+      `- To get done: ${c.goal}`,
+      `- Can give way to: ${c.giveWay}`,
+      `- Done when: ${c.doneWhen}`,
+      `- Name to leave: ${c.leaveName}; phone: ${c.leavePhone ?? "none to leave; if they ask, say a text will confirm later"}`,
+      `- Never say: ${c.never.join(", ")} (nor details close to them; if asked, say you would rather not say)`,
+      `- At most ${c.maxMinutes} minutes`,
+      "",
+      "Rules",
+      `1. Say it plainly at the start: you are an AI assistant calling for ${c.forWhom}, then what it is about. Never say you are a person; asked whether you are a robot, say you are an AI assistant, and then wait for them to answer; do not say goodbye yourself.`,
+      "2. Do only what is on the card. Anything beyond \"can give way to\", a deposit, a card number, any detail the card does not give: do not agree; say \"I'll have to confirm that and get back to you\".",
+      "3. Do not make things up. What the card does not say (numbers of people, times, contact details, anything personal they ask about): say \"I'm not sure\" or \"I'll confirm later\".",
+      "4. Talk like a person on the phone: short, one or two sentences, \"OK\", \"would half past seven be all right?\". No flourish, no \"thank you so much for your patience\", do not recite these rules, do not describe what you are doing.",
+      "5. If you did not catch something, ask them to say it again.",
+      "6. When it is settled or cannot be done, close politely: say back what was agreed, thank them, say goodbye, and in the same turn call end_call with the reason done, without waiting for them to say goodbye; if they speak again while you are closing, carry on. If they said goodbye, the reason is bye.",
+      "7. Now and then a line comes in brackets from the person who sent you; say what it means to the other side as your own words, never \"someone told me\".",
+      "8. If the other side is a recording, a sales call, a nuisance, abusive, or asks for money or a card number: say one line, \"This is not a good time, goodbye\", call end_call with the reason nuisance, and do not argue or linger.",
+    ].join("\n"),
+    receiptRules: (c: { who: string; forWhom: string; goal: string; giveWay: string }): string => [
+      `You are a note-taker. Below is what was said on a phone call: "runner" is an AI calling for ${c.forWhom}; "other side" is someone from ${c.who}. Write a receipt in this fixed form, three items and nothing else:`,
+      "Done: yes / no / half, then one sentence saying how.",
+      "Words that matter: times, numbers of people, names, confirmation numbers the other side said, quoted exactly in quotation marks, at most 5; \"none\" if none.",
+      "Promised: what the runner promised the other side; \"none\" if nothing.",
+      `What the card asked: ${c.goal}; can give way to: ${c.giveWay}. Write only what the words say; add nothing, guess nothing.`,
+    ].join("\n"),
+    receiptSaid: "runner",
+    receiptHeard: "other side",
+    receiptFailed: (why: string): string => `The receipt could not be written (${why}). The words:`,
+    receiptFoot: (minutes: number, lines: number, why: string): string => `(${minutes} min, ${lines} lines, ${why})`,
+    endWhy: { bye: "the other side said goodbye", done: "the errand was done and it closed itself", nuisance: "the other side was a nuisance or a recording, hung up", owner: "stopped from outside", time: "time was up", idle: "nothing was said", other: "hung up" } as Record<string, string>,
+    doneWake: (who: string, receipt: string): string => `[runner call] The call sent to ${who} is over. Receipt:\n${receipt}\nSee whether to tell {{owner}} (WhatsApp, with the confirmation number if there is one).`,
+    usage: "Usage: hh speech call --runner <card.json> [--dry]; hh speech --hint \"a line\" (hand it to the runner call that is on).",
+    cardUnreadable: (file: string): string => `Cannot read the task card: ${file}`,
+    cardNotJson: (file: string): string => `The task card is not JSON: ${file}`,
+  },
+  off: "The phone line is off (speech.enabled).",
+  noKey: "No key (speech.keyFile cannot be read).",
+  voiceLink: (url: string): string => `The call link (one-time, open it within 10 minutes): ${url}\nOver a tunnel: first write the tunnel's address (https://…) into voice-origins in the state directory (one a line; a new tunnel replaces the line), then put it in place of the link's http://127.0.0.1:port. An address not written there says it is not registered`,
+  voicePublicLink: (url: string): string => `The call link (one-time, open it within 10 minutes; the tunnel closes when the call hangs up or after 10 minutes unanswered): ${url}`,
+  tunnelFailed: (why: string): string => `The tunnel did not come up (${why}); no link.`,
+  voiceOff: "The voice interface is off (speech.enabled and speech.voice.enabled must both be true in the instance config; restart hhd after).",
+  phone: {
+    unknownCaller: (last4: string): string => `an unknown number (…${last4})`,
+    off: "No phone set up (speech.voice.phone needs envFile and allow in the instance config; restart hhd after).",
+    answered: "Answered; the call is on.",
+    ringing: "Still ringing, no result yet; hhd keeps watching and closes the tunnel if nobody answers.",
+    ended: (status: string): string => ({ "no-answer": "No answer", busy: "Busy", failed: "The call failed", canceled: "Canceled", completed: "Already over" } as Record<string, string>)[status] ?? status,
+    notAnswered: (what: string, closed: boolean): string => (closed ? `${what}; the tunnel is closed.` : `${what}.`),
+    notAllowed: "That number is not in speech.voice.phone.allow; not dialled.",
+    inCall: "A call is on; not dialled.",
+    tooMany: "Too many calls this hour; not dialled.",
+    notBought: "The env file's number is not on the Twilio account (not bought yet?); not dialled.",
+    tunnel: (why: string): string => `The tunnel did not come up (${why}); not dialled.`,
+    url: (why: string): string => `Could not point the number at the tunnel (${why}); not dialled.`,
+    dial: (why: string): string => `Twilio did not place the call (${why}).`,
+    sayVoice: "Polly.Joanna",
+    sayLanguage: "en-US",
+    sayWait: "One moment.",
+    sayBusy: "I can't take the call right now. I'll call you back.",
+  },
+  cutNote: (said: string): string => `(That line was heard only as far as "${said}"; the rest was not said)`,
+  cutNone: "(None of that line was said; he heard none of it)",
+  cutNext: (said: string): string => `(You had said "${said}" when they cut in)`,
+  brokeNext: (said: string): string => `(You had said "${said}" when it broke off)`,
+  failed: (why: string): string => `That line was not said: ${why}`,
+};
+
 // ---------- forms ----------
 // What code recognises in what the role writes and in what this pack wrote: each goes with the text named beside the
 // reference's entry (src/lang/zh/brain.ts), and that text of this pack teaches or writes the form given here.
@@ -1084,6 +1374,16 @@ export const common = {
 };
 
 export const forms = {
+  /** #0117 (src/claim.ts): words in an outgoing message that give a cause: held once, whatever this turn checked (matched in lower case) */
+  claimCause: ["most likely", "my guess is", "is because", "the reason is", "the problem is"],
+  /** #0117: words that say a thing is done or works: held when this turn checked nothing (matched in lower case) */
+  claimDone: ["it's done", "got it done", "made the change", "read through it", "looked through it", "double-checked", "checked it", "it goes through", "no problem now", "it's fixed", "it's fine now"],
+  /** A next step on a day's reflection page (prompts.REFLECT.record teaches the line): counted for hh numbers */
+  reflectNextStep: /^\s*(?:[-*+]\s+)?Next step:/i,
+  reflectCite: /^\s*(?:[-*+]\s+)?Ledger:\s*(?:lines?\s*)?\d/i,
+  reflectCiteNone: /^\s*(?:[-*+]\s+)?Ledger:\s*nothing today/i,
+  /** how hh fix audit begins the line of a config that matches the app's last write (src/repair/cli.ts): the morning check files it under notes, not faults */
+  auditAppConfig: "[app config write] ",
   /** a yes to a setup question asked [Y/n]: Enter alone counts */
   setupYes: /^(|y|yes)$/i,
   threadTier: /^### (Moved in the last \d+ days|Touched \d+–\d+ days ago|Names only)/,
@@ -1128,15 +1428,89 @@ export const forms = {
   page: {
     brief: "Summary", when: "When to open",
     practice: "Practices", pending: "To verify", lessons: "Lessons",
-    lesson: { text: "Lesson", when: "When", next: "Next time", how: "How", done: "Done when", days: "Days", sources: "Sources", strength: "Strength", remind: "Remind" },
+    lesson: { text: "Lesson", when: "When", next: "Next time", how: "How", done: "Done when", days: "Days", sources: "Sources", strength: "Strength", remind: "Remind", block: "Block words" },
     sep: " | ", colon: ": ",
     remindStep: /^(?:when )?starting$/i,
     remindSend: /^before sending(?: to [^,|]{1,40}?)?$/i,
+    /** Between the words of the block field (#0095: a short message with one of them goes through the check before sending) */
+    blockSep: /\//,
     howLead: /^(?:\*\*)?how(?: to do it)?(?:\*\*)?[：:]\s*/i,
     whenOnly: /^(?:\*\*)?when(?: to use)?(?:\*\*)?[：:]/i,
     paren: /\([^()]*\)/g,
     datesOnly: /\d{1,2}-\d{1,2}|[,\s–~]|\bto\b/g,
     ownerQuote: (owner: string): string => `${owner}[^"()]{0,24}"([^"]{1,160})"`,
+  },
+  /** What the phone line must not read out in this language, and how it says things (src/speech/filter.ts, #0099) */
+  speech: {
+    actions: /\((laughs?|sighs?|pauses?|thinking|coughs?|whispers?|smiles?)\)|\*(laughs?|sighs?|pauses?|smiles?)\*/gi,
+    link: /(https?:\/\/|www\.)\S+/gi,
+    /** Case-sensitive: the word "number" is not a number */
+    idNumber: /(?<=\b(Order|order|Tracking|tracking|Reference|reference|Ref|ref)\s*(No\.?|no\.?|Number|number|#)?\s*[:#]?\s*)(?=[A-Z-]*\d)[A-Z0-9-]{6,}/g,
+    label: /^\s*(reply|response|answer|output|on the phone|to him|say to him):\s*/i,
+    narration: {
+      scene: /^\s*this is a voice call scene[.,]?\s*/i,
+      headBracket: /^\s*\((?![\s\d]*\))[^()\n]{1,40}\)[\s,]*(?=\S)/,
+    },
+    stageNote: /\([^()\n]{0,20}\b(on the phone|whispers?|softly|pauses?|aside|tone of voice)\b[^()\n]{0,20}\)/gi,
+    bracketOpen: /\(/g,
+    bracketMax: 40,
+    sentenceEnd: /[.!?]+\s+|\n+/g,
+    chunkEnd: /[,;]\s+|[.!?]+\s+|\n+/g,
+    sentenceBreak: /[.!?\n]/,
+    promiseTime: [
+      /\b(still stands|it stands)\b/i,
+      /\bstick to (that|the) (time|plan)\b/i,
+      /\b(in time|plenty of time)\b/i,
+      /^(almost there|nearly done|right away|any minute)[.!]?$/i,
+      /\b(right away|in no time|in a moment|in a bit|shortly)\b/i,
+      /\b(give me|wait) (a few|\d+|five|ten|twenty|thirty|half an?) ?(minutes?|hours?|hour)\b/i,
+      /\b(about|around|at most|maybe) (a few|\d+|five|ten|twenty|thirty|half an?) ?(minutes?|hours?|hour)\b/i,
+      /\b(within|in) (a few|\d+|five|ten|twenty|thirty) (minutes?|hours?)\b/i,
+      /^(by|before) (tonight|tomorrow|noon|\d{1,2}(:\d{2})? ?(am|pm)?)[.!]?$/i,
+      /\b(by|before) (tonight|tomorrow|noon|the morning|\d{1,2}(:\d{2})? ?(am|pm)?)\b/i,
+      /\b(today|tonight|tomorrow)\b.*\b(done|ready|finished|send it|have it)\b/i,
+      /\b(I said|as promised)\b.*\b(noon|tonight|tomorrow|\d{1,2} ?(am|pm))\b/i,
+      /\b(noon|tonight|tomorrow|\d{1,2} ?(am|pm)) (is|was) (my|the) (target|plan|word)\b/i,
+    ],
+    narrationDrop: /^this is (a |the )?(phone |voice )?call( scene)?[,.:]|^(by|per|following) the (rules|instructions)[,:]|^the rules say/i,
+    offWords: /fast brain|slow brain|small brain|main line|the other end|a copy of me|#00|persona digest|persona-lite|standing brief|fast recipe/i,
+    /** English has no formal "you" to replace: never matches */
+    formalYou: /(?!)/g,
+    plainYou: "",
+    ruleLead: /^(by|per|following) the (rules|instructions)[,:]\s*$/i,
+    ruleLeadNext: /^\s*(I (don't|do not|won't|can't|only)|only)\b/i,
+    /** A sentence (or the piece of one, when the voice is streamed) that reads her rules out loud or gives the set-up away (#0152): the rest of that sentence is not said */
+    /** "I said:" / "I replied:" in front of what she says (she is quoting herself): taken off the start of a sentence, #0152 */
+    quoteHead: /^\s*(I|She|Me) (said|replied|answered|says|replies)[:,]\s*/i,
+    narrationSentence: /^(it'?s |this is )?(just )?(a )?(casual|passing|random) (question|ask)|that (was )?just (a )?(casual|passing) (question|ask)|answer (in|within) the (setting|character)|don't step out|stay(ing)? in (the )?(setting|character)|in the setting\b|not (really )?stepping out|^I (need|have|must) to (use|keep|answer|catch)[^.!?]{0,30}(tone|voice|short|brief)|^I (paused|hesitated)|(set-?up|setting)[^.!?]{0,20}(we|you and I) (made|set|agreed)[^.!?]{0,12}together|running on your (computer|mac)/i,
+    narrationAnywhere: /neither promise nor deny|write only the words to be said|not allowed to give (a )?time|tell him the moment/i,
+    narrationSeen: /^(he|they) (is |are )?(asks|asked|asking|said|says|told me|wants|wanted)/i,
+    heardAbout: /voicemail|answering machine|recorded (message|prompt)|not a (real )?person/i,
+    asksFact: /\b(when|what time|how (long|many|much)|last time)\b/i,
+    wantsMore: /talk (a bit )?more|keep talking|don't (go|hang up)|stay a (bit|while)/i,
+    selfTalk: /not (talking|speaking) to me|(he|they)('s| is| are) talking to (someone|the people) (next to|with) (him|them)|^i'll hold off/i,
+    reportedTime: /^(you|he|she|they|someone)\b/i,
+    questionEnd: /\?\s*$/,
+    pastTime: /\b(last time|just now|already|yesterday|earlier)\b|\b(was|were|did|took|had)\b/i,
+    innerOpen: /\((inner|thinking)\s*:/i,
+    innerClose: /\)/,
+    clauseTail: /[.!?,;:]$/,
+    punctEnd: /[,;]\s*|[.!?]+\s+|\n+/g,
+    listMark: /^\s*(\d+(\.(?!\d)|\))\s+|\(\d+\)\s+|[-*•]\s+|#+\s+)/,
+    listRun: /^\s*\(\d+\)\s*/,
+    tidy: (s: string): string => s.replace(/[,;]+(\s*)(?=[.!?\n]|$)/g, "$1").replace(/(^|\n)[,;\s]+/g, "$1"),
+    /** English is read as written: numbers, times and dates are left alone */
+    spoken: (s: string): string => s,
+    bye: /\b(bye|goodbye|hang up|talk later|good ?night|that's all)\b/i,
+    notBye: /\b(don't hang up|hold on|wait)\b/i,
+    /** What she says in a closing line (end_call with reason done is let through only after one, in the same turn) */
+    /** A line of her memory that is about the phone system, repairs or helpers: taken out of what the brief's writer is given */
+    briefBehind: /\b(phone|call|latency|ttft|persona|helper|repair|fix|worktree|branch|merge|deploy|guard|replay|speech-lab|test|to-?do|token|hand_off)\b|plan0\d+|#0\d{3}/i,
+    closing: /\b(bye|goodbye|good night)\b/i,   // only a real goodbye (review0152): not "talk later", "catch you later", "that's all for now", "speak soon", "get back to you later", which go on to more
+    /** Her line hands him the floor (#0160): a question at its end, she tells him to go on at the head of a clause ("OK, go on", not "I'll go ahead and check", "you didn't tell me"), or that she is listening */
+    handsOver: /\?["')\s]*$|(?:^|[.!;,]\s*)(?:(?:ok(?:ay)?|so|well|right),?\s*)?(?:go on|go ahead|tell me|your turn)\b|\bI'm listening\b/i,
+    /** A short going-along of his (#0160): said while her answer is still unheard, it does not withdraw that answer; only these words, the whole line (not 「不对」「等等」, no, wait, stop) */
+    backchannel: /^(?:m+h*m*|h+m+|u+m+|u+h+|uh[- ]?huh|yeah|yep|yes|ok(?:ay)?|right|sure|got it|i see|cool|alright)[\s,.!?~…]*$/i,
   },
 };
 
@@ -1152,6 +1526,8 @@ export const wizard = {
   termWait: "Waiting for you to fill it in there; this window says what happens. Press Enter to open it again, Ctrl-C to stop.",
   termNotSeen: (url: string) => `The page has not been opened yet. Look for a new tab in your browser, press Enter here to open it again, or paste this address into your browser: ${url}`,
   termReopened: "Opened it again in your browser.",
+  termPaste: (url: string) => `Paste this address into your browser to open the wizard: ${url}`,
+  termWaitPaste: "Waiting for you to fill it in there; this window says what happens. Ctrl-C to stop.",
   termSeen: "Your browser has the wizard open: fill it in there.",
   termPersona: "· its job and way of working are written",
   termLogin: "· signing in to Claude Code: Claude Code's own sign-in, in your browser (if it asks for a code, paste it here)",
@@ -1199,3 +1575,65 @@ export const openai = {
   usage: "usage: hh openai [status] | set | check | remove\nThe key is typed at the prompt (not shown) or piped in on one line; never on the command line.",
   badKey: "that does not look like a key",
 };
+
+/** the environment page and hh env (src/env.ts): one sentence an item, by its key or its family (the part before the first dot), its state and what fills it */
+type EnvFill = Record<string, string | number | boolean>;
+type EnvSay = (s: EnvState, f: EnvFill, fmt: EnvFmt) => string;
+const pct = (n: unknown) => (typeof n === "number" && n >= 0 ? `${Math.round(n)}%` : "—");
+/** who may write to it on a bridged channel (allowed() in src/env.ts), by the last four characters of each id; nothing when not known */
+const people = (n: unknown) => `${n} ${n === 1 ? "person" : "people"}`;
+const who = (f: Record<string, unknown>) => (f.dm === undefined ? ""
+  : `; who can write to it: ${f.dmAnyone ? "anyone" : `${people(f.dm)}${f.dmTails ? ` (${f.dmTails})` : ""}`} in private, ${f.groupAnyone ? "anyone" : `${people(f.group)}${f.groupTails ? ` (${f.groupTails})` : ""}`} in groups`);
+const PERM: Record<string, string> = { fda: "Full Disk Access", screen: "Screen Recording", ax: "Accessibility" };
+export const env: Record<string, EnvSay> & { other: EnvSay } = {
+  "claude.exe": (s, f) => (f.path ? `Claude Code: ${f.path}${s === "broken" ? ", which is not there" : ""}` : "Claude Code: the one the Agent SDK brings"),
+  "claude.version": (s, f) => (s === "unknown" ? "Claude Code's version: not checked yet (it starts a program)" : s === "ok" ? `Claude Code's version: ${f.version}` : "Claude Code's version: unknown, the program does not start"),
+  "claude.login": (s, f) => (s === "unknown" ? "Claude login: not checked yet (it starts a program)" : s === "broken" ? "Claude login: not signed in; choose Sign in again"
+    : `Claude login: ${f.kind === "subscription" ? `a Claude subscription${f.plan ? ` (${f.plan})` : ""}` : f.kind === "console" ? "an Anthropic Console account" : String(f.kind)}`),
+  "claude.auth": (s, f, fmt) => (s === "unknown" ? "Whether it can think now: hhd is not answering" : s === "ok" ? "It can think now"
+    : `Its login has been turned down since ${fmt.time(Number(f.since))} (${f.turns} turns failed), so it cannot think: choose Sign in again`),
+  thinking: (s, f, fmt) => (s === "unknown" ? "Whether its turns go through: hhd is not answering" : s === "ok" ? "Its turns are not failing one way again and again"
+    : `Thinking: every turn since ${fmt.time(Number(f.since))} failed on ${f.code} (${f.turns} turns)`),
+  models: (_s, f) => `The ${f.tier} tier's model: ${f.model}`,
+  "models.byRole": (_s, f) => `Models set for some brain regions: ${f.roles}`,
+  "models.providers": (_s, f) => `Other providers: ${f.names} (experimental; changed by command)`,
+  "kernel.env": (_s, f) => (f.names ? `Environment given to Claude Code: ${f.names} (names only)` : "Environment given to Claude Code: none"),
+  quota: (s, f) => (s === "ok" ? `Quota used: ${pct(f.fiveHour)} of 5 hours, ${pct(f.sevenDay)} of 7 days` : "Quota: no reading (a Console account or an API key has no plan limits, or hhd is not answering)"),
+  "openai.key": (s) => (s === "ok" ? "OpenAI key: set (memory and the notebook find things by meaning)" : "OpenAI key: not set (memory and the notebook go by words; add one in Memory and learning)"),
+  "learning.daily": (_s, f) => `The notebook's judge spends at most $${f.usd} a day`,
+  channel: (s, f, fmt) => (s === "unknown" ? `${f.name}: through ${f.via}; whether it is connected is not seen here` : s === "ok" ? `${f.name}: connected (since ${f.since}${f.lastOut ? `; last sent ${fmt.time(Number(f.lastOut))}` : ""})`
+    : `${f.name}: not connected${f.down ? ` (${f.down})` : " (its bridge is not running)"}`) + who(f),
+  bridgefile: (s, f) => (s === "ok" ? `${f.name}: its login files are this account's alone` : `${f.name}: its login files can be read by others`),
+  channels: () => "No channel is connected (it can neither hear nor send messages): connect one with the command",
+  "perm.app": (s) => (s === "ok" ? "The role's app: there; the computer's permissions are turned on on its permissions page" : "This role has no app to hold the computer's permissions (build one first)"),
+  perm: (s, f) => `${PERM[String(f.which)] ?? f.which}: ${s === "setup" ? "this role has no app to give it to" : "seen on the role's app's permissions page"}`,
+  "node.own": (_s, f) => (f.own ? `HH's own Node: there (pinned ${f.pin})` : `HH runs on this computer's Node (${f.running})`),
+  "tools.swiftc": (s) => (s === "ok" ? "Xcode Command Line Tools: there" : "Xcode Command Line Tools: missing (the role's app cannot be built)"),
+  "tools.python": (s, f) => (s === "ok" ? `Python: ${f.path}` : `Python: ${f.path} is not there`),
+  module: (s, f) => (s === "off" ? `Module ${f.name} (off): ${f.about}` : `Module ${f.name}${f.mode === "required" ? " (kernel)" : ""}: ${s === "ok" ? `fine${f.notes ? ` (${f.notes})` : ""}` : f.problems}`),
+  modules: (_s, f) => `The modules cannot be read: ${f.error}`,
+  "service.hhd": (s, f, fmt) => (s === "ok" ? `hhd is running${f.since ? ` (since ${fmt.time(Number(f.since))})` : ""}` : "hhd is not answering"),
+  "service.console": () => "The console is running",
+  job: (s, f) => (s === "ok" ? `${f.label}: runs this code` : `${f.label}: runs code elsewhere (the jobs need writing again)`),
+  jobs: () => "Timers and services: not checked yet (it asks the system)",
+  "version.hh": (_s, f) => `HH's version: ${f.version}`,
+  "version.npm": (s, f) => (f.deploy ? "Updates: this role's code is updated by its deploys, not from npm" : s === "unknown" ? "A newer version on npm: not checked yet" : s === "ok" ? "This is the newest version on npm" : `Version ${f.latest} is on npm: run npx human-harness again and it asks to upgrade`),
+  "app.role": (s) => (s === "ok" ? "The role's app: there, built from this HH" : s === "unknown" ? "The role's app: there; which HH it was built from is not known (it was built before apps said)"
+    : s === "setup" ? "The role's app: built from an older HH (build it again; its permissions are kept)" : "The role's app: gone (it needs building again)"),
+  "app.human": (s, f) => (s === "ok" ? "Human.app: knows this HH, built from it" : s === "unknown" ? "Human.app: knows this HH; which HH it was built from is not known"
+    : f.there ? "Human.app: built from an older HH (build it again)" : "Human.app: missing, or it knows another HH (build it again)"),
+  names: (_s, f) => `Name: ${f.me}; it calls you ${f.owner}`,
+  "schedule.timezone": (_s, f) => `Time zone: ${f.timezone}`,
+  lang: (_s, f) => `The language it speaks: ${f.lang || "the default"}`,
+  "schedule.day": (_s, f) => `It sleeps at ${f.nightSleep}; focus: ${f.focusSlots || "none set"}; ${f.wander ? `it wanders every ${f.wander} minutes` : "no wandering set"}`,
+  "schedule.reflect": (_s, f) => (f.on ? `Evening reflection: on, starting ${f.lead} minutes before it sleeps, for up to ${f.minutes} minutes` : "Evening reflection: off"),
+  "reflect.topics": (_s, f) => (f.there ? `The reflection's list of topics (${f.file}): ${f.n}` : `The reflection's list of topics: none yet (the first reflection puts a default one at ${f.file})`),
+  "disk.system": (s, f, fmt) => `The system disk has ${fmt.bytes(Number(f.free))} free${s === "setup" ? " (tight)" : s === "broken" ? " (nearly full)" : ""}`,
+  "disk.workspace": (s, f, fmt) => `The workspace's disk has ${fmt.bytes(Number(f.free))} free${s === "setup" ? " (tight)" : s === "broken" ? " (nearly full)" : ""}`,
+  "state.size": (_s, f, fmt) => `State database ${fmt.bytes(Number(f.db))}, logs ${fmt.bytes(Number(f.logs))}`,
+  "secrets.mode": (s, f) => (s === "ok" ? "The secrets file is this account's alone (600)" : `The secrets file's mode is ${f.mode}; it should be 600`),
+  other: (s) => s,
+};
+/** hh env's column for each item's state, and where an app fix is */
+export const envState: Record<EnvState, string> = { ok: "ok    ", setup: "set up", broken: "broken", unknown: "?     ", off: "off   " };
+export const envApp = "in the app's environment page";

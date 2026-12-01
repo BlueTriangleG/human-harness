@@ -25,6 +25,8 @@ export interface NumbersDay {
   mounts: number;
   /** 强教训按老毛病贴了几次：挂上的强教训页（strong）的 loud 条数，老的行没有 loud 就数 hits（学习 11-12 的口径，不算 handover） */
   strongPastes: number;
+  /** mounted / opened again, by when the pages were brought up (on_it, wake, midwork, ...): mid-work brings up less from 11-25 on, so read the rate per binding */
+  byBinding: Record<string, { mounted: number; opened: number }>;
   /** 被叫醒的次数；wakeCauses 是按原因分的（那天还没有 main wake 日志时为 null，次数退回数主线的 turn end） */
   wakes: number;
   wakeCauses: Record<string, number> | null;
@@ -32,6 +34,9 @@ export interface NumbersDay {
   quotaPct: number | null;
   /** 用量当量（百万），按去向：HH 自己的工作区、帮手、回放、其他（临时目录、缓存） */
   usage: Record<Dest, number>;
+  /** The evening reflection about this day (reflect: done / skipped lines, by the day they name): minutes and next steps
+   *  counted on its page, or why it was skipped; null when there was none (off, or not logged yet) */
+  reflect: { minutes: number; nextSteps: number; reads: number; cited: number; items: number } | { skipped: string } | null;
 }
 
 export interface Weights { cacheRead: number; cacheWrite: number; input: number; output: number }
@@ -82,7 +87,7 @@ export function destOf(dir: string, dirs: NumbersInput["dirs"]): Dest {
 }
 
 function emptyDay(day: string): NumbersDay {
-  return { day, recur: 0, corrections: 0, mounted: 0, opened: 0, mounts: 0, strongPastes: 0, wakes: 0, wakeCauses: null, quotaPct: null, usage: { hh: 0, helpers: 0, team: 0, replay: 0, other: 0 } };
+  return { day, recur: 0, corrections: 0, mounted: 0, opened: 0, mounts: 0, strongPastes: 0, byBinding: {}, wakes: 0, wakeCauses: null, quotaPct: null, usage: { hh: 0, helpers: 0, team: 0, replay: 0, other: 0 }, reflect: null };
 }
 
 const tableExists = (db: ReadDb, name: string): boolean => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").all(name).length > 0;
@@ -110,7 +115,7 @@ export function numbers(i: NumbersInput): NumbersDay[] {
       }
     }
     if (tableExists(db, "learn_assoc") && tableExists(db, "learn_open")) {
-      // 学习的口径：真挂上的（shadow = 0）、不是回放 / 帮手 / 问答挂的；带 carry 的（上一次挂着带过来的）不算
+      // 学习的口径：真挂上的（shadow = 0）、不是回放 / 帮手 / 问答挂的；带 carry 的（上一次挂着带过来的）、开工页和它连着的页（pinned / linked，#0116）不算
       const opens = new Map<string, number[]>();
       for (const o of db.prepare("SELECT at, region, page_id FROM learn_open WHERE at >= ? AND page_id IS NOT NULL").all(since) as Array<{ at: number; region: string; page_id: string }>) {
         const k = `${o.region}\u0000${o.page_id}`;
@@ -120,7 +125,7 @@ export function numbers(i: NumbersInput): NumbersDay[] {
       for (const a of assoc) {
         const row = at(Number(a.at));
         if (!row) continue;
-        let pages: Array<{ id?: unknown; carry?: unknown; strong?: unknown; loud?: unknown; hits?: unknown }>;
+        let pages: Array<{ id?: unknown; carry?: unknown; pinned?: unknown; linked?: unknown; strong?: unknown; loud?: unknown; hits?: unknown }>;
         try { pages = JSON.parse(a.mounted) as typeof pages; } catch { continue; }
         if (!Array.isArray(pages)) continue;
         row.mounts += 1;
@@ -128,10 +133,12 @@ export function numbers(i: NumbersInput): NumbersDay[] {
           if (p && p.strong === true && a.binding !== "handover") row.strongPastes += Array.isArray(p.loud) ? p.loud.length : Array.isArray(p.hits) ? p.hits.length : 0;
         }
         for (const p of pages) {
-          if (!p || typeof p.id !== "string" || p.carry === true) continue;
+          if (!p || typeof p.id !== "string" || p.carry === true || p.pinned === true || p.linked === true) continue;
           row.mounted += 1;
+          const b = row.byBinding[a.binding] ?? (row.byBinding[a.binding] = { mounted: 0, opened: 0 });
+          b.mounted += 1;
           const t = opens.get(`${a.region}\u0000${p.id}`) ?? [];
-          if (t.some((x) => x >= Number(a.at) && x <= Number(a.at) + windowMs)) row.opened += 1;
+          if (t.some((x) => x >= Number(a.at) && x <= Number(a.at) + windowMs)) { row.opened += 1; b.opened += 1; }
         }
       }
     }
@@ -139,15 +146,26 @@ export function numbers(i: NumbersInput): NumbersDay[] {
 
   // 日志：被叫醒、额度读数
   const turnEnds = new Map<string, number>();
+  const reads = new Map<string, number>();   // reflect: item lines, by the day they name
   const readings: Array<{ t: number; used: number }> = [];
   for (const line of i.logLines) {
-    if (!line.includes("\"main wake\"") && !line.includes("\"turn end\"") && !line.includes("\"quota reading\"")) continue;
-    let r: { t?: string; msg?: string; cause?: unknown; region?: unknown; sevenDay?: { used?: unknown } };
+    if (!line.includes("\"main wake\"") && !line.includes("\"turn end\"") && !line.includes("\"quota reading\"") && !line.includes("\"reflect: ")) continue;
+    let r: { t?: string; msg?: string; cause?: unknown; region?: unknown; sevenDay?: { used?: unknown }; day?: unknown; minutes?: unknown; nextSteps?: unknown; why?: unknown; reads?: unknown; cited?: unknown; items?: unknown };
     try { r = JSON.parse(line) as typeof r; } catch { continue; }
     const t = Date.parse(r.t ?? "");
     if (!Number.isFinite(t)) continue;
     if (r.msg === "quota reading") {
       if (typeof r.sevenDay?.used === "number") readings.push({ t, used: r.sevenDay.used });
+      continue;
+    }
+    if (r.msg === "reflect: item") {   // how many times each item's turn looked something up, summed for the day
+      if (typeof r.day === "string") reads.set(r.day, (reads.get(r.day) ?? 0) + (Number(r.reads) || 0));
+      continue;
+    }
+    if (r.msg === "reflect: done" || r.msg === "reflect: skipped") {
+      // by the day it names: the reflection at 02:45 is about the day before by the calendar
+      const day = typeof r.day === "string" && t >= since ? rows.get(r.day) : undefined;
+      if (day) day.reflect = r.msg === "reflect: done" ? { minutes: Number(r.minutes) || 0, nextSteps: Number(r.nextSteps) || 0, reads: 0, cited: Number(r.cited) || 0, items: Number(r.items) || 0 } : { skipped: String(r.why ?? "") };
       continue;
     }
     const row = at(t);
@@ -157,6 +175,7 @@ export function numbers(i: NumbersInput): NumbersDay[] {
       row.wakeCauses = { ...(row.wakeCauses ?? {}), [c]: (row.wakeCauses?.[c] ?? 0) + 1 };
     } else if (r.msg === "turn end" && r.region === "main") turnEnds.set(row.day, (turnEnds.get(row.day) ?? 0) + 1);
   }
+  for (const row of rows.values()) if (row.reflect && !("skipped" in row.reflect)) row.reflect.reads = reads.get(row.day) ?? 0;
   for (const row of rows.values()) row.wakes = row.wakeCauses ? Object.values(row.wakeCauses).reduce((a, b) => a + b, 0) : turnEnds.get(row.day) ?? 0;
   // Quota: the rise between two readings goes to the later one's day. A reset drops the reading below half (resetsAt stays
   // the same), and the new reading is all new-week use. A one-point dip (98→97, seen live most days) counts 0: before,
@@ -200,6 +219,13 @@ const pct = (a: number, b: number): string => (b ? `${Math.round((100 * a) / b)}
 const sum = (rows: NumbersDay[], f: (r: NumbersDay) => number): number => rows.reduce((n, r) => n + f(r), 0);
 const usageOf = (r: NumbersDay): number => DESTS.reduce((n, d) => n + r.usage[d], 0);
 const r0 = (x: number): string => String(Math.round(x));
+/** The total row's reflection cell: nights reflected, and their next steps, looks, grounded items and items summed */
+function reflectSum(rows: NumbersDay[]): string {
+  const done = rows.flatMap((r) => (r.reflect && !("skipped" in r.reflect) ? [r.reflect] : []));
+  const add = (k: "nextSteps" | "reads" | "cited" | "items"): number => done.reduce((a, r) => a + r[k], 0);
+  return B.numbers.reflectTotal(done.length, add("nextSteps"), add("reads"), add("cited"), add("items"));
+}
+const reflectText = (r: NumbersDay["reflect"]): string => (!r ? "-" : "skipped" in r ? B.numbers.reflectSkipped(r.skipped) : B.numbers.reflectCell(r.minutes, r.nextSteps, r.reads, r.cited, r.items));
 
 function causesText(c: Record<string, number> | null): string {
   if (!c) return B.numbers.causesNone;
@@ -213,9 +239,9 @@ export function renderNumbers(rows: NumbersDay[], o: { tz: string; prev?: Number
     head,
     "",
     B.numbers.tableHeaderRow,
-    "|---|---|---|---|---|---|---|---|---|",
+    "|---|---|---|---|---|---|---|---|---|---|",
     // 当天的又犯要等夜里整理才记，白天永远是 0：写「—」（学习 11-12）
-    ...rows.map((r) => B.numbers.tableDayRow(r.day, r.day === o.today ? "—" : r.recur, r.corrections, pct(r.opened, r.mounted), r.opened, r.mounted, r.mounts ? (r.mounted / r.mounts).toFixed(1) : "-", r.strongPastes, r.wakes, causesText(r.wakeCauses), r.quotaPct === null ? "-" : `${r0(r.quotaPct)}%`, r0(usageOf(r)), DESTS.map((d) => r0(r.usage[d])).join(" / "))),
+    ...rows.map((r) => B.numbers.tableDayRow(r.day, r.day === o.today ? "—" : r.recur, r.corrections, pct(r.opened, r.mounted), r.opened, r.mounted, r.mounts ? (r.mounted / r.mounts).toFixed(1) : "-", r.strongPastes, r.wakes, causesText(r.wakeCauses), r.quotaPct === null ? "-" : `${r0(r.quotaPct)}%`, r0(usageOf(r)), DESTS.map((d) => r0(r.usage[d])).join(" / "), reflectText(r.reflect))),
   ];
   const tot = (rs: NumbersDay[]): { recur: number; corr: number; opened: number; mounted: number; mounts: number; strong: number; wakes: number; quota: number | null; usage: number } => ({
     recur: sum(rs, (r) => r.recur), corr: sum(rs, (r) => r.corrections), opened: sum(rs, (r) => r.opened), mounted: sum(rs, (r) => r.mounted),
@@ -223,7 +249,7 @@ export function renderNumbers(rows: NumbersDay[], o: { tz: string; prev?: Number
     wakes: sum(rs, (r) => r.wakes), quota: rs.some((r) => r.quotaPct !== null) ? sum(rs, (r) => r.quotaPct ?? 0) : null, usage: sum(rs, usageOf),
   });
   const a = tot(rows);
-  lines.push(B.numbers.tableTotalRow(a.recur, a.corr, pct(a.opened, a.mounted), a.opened, a.mounted, a.mounts ? (a.mounted / a.mounts).toFixed(1) : "-", a.strong, a.wakes, a.quota === null ? "-" : `${r0(a.quota)}%`, r0(a.usage)));
+  lines.push(B.numbers.tableTotalRow(a.recur, a.corr, pct(a.opened, a.mounted), a.opened, a.mounted, a.mounts ? (a.mounted / a.mounts).toFixed(1) : "-", a.strong, a.wakes, a.quota === null ? "-" : `${r0(a.quota)}%`, r0(a.usage), reflectSum(rows)));
   if (o.prev?.length) {
     const b = tot(o.prev);
     lines.push("", B.numbers.tableCompareLine(o.prev.length, o.prev[0]!.day, o.prev.at(-1)!.day, b.recur, a.recur, b.corr, a.corr, pct(b.opened, b.mounted), pct(a.opened, a.mounted), b.strong, a.strong, b.wakes, a.wakes, b.quota === null ? "-" : `${r0(b.quota)}%`, a.quota === null ? "-" : `${r0(a.quota)}%`, r0(b.usage), r0(a.usage)));

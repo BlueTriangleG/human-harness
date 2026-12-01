@@ -1,5 +1,6 @@
 // 控制面：hhd 在本地 unix socket 上收一行 JSON 请求、回一行 JSON。hh 命令行用它。
 import { refuseLive } from "./testGuard.ts";
+import { envReadout } from "./env.ts";
 import { createServer, createConnection } from "node:net";
 import type { Server, Socket } from "node:net";
 import { existsSync, unlinkSync } from "node:fs";
@@ -10,6 +11,7 @@ import type { Inbound } from "./thalamus/router.ts";
 import { memCommand } from "./memory/events/cli.ts";
 import { learnCommand } from "./learning/cli.ts";
 import { REPLAY_CONFIRM } from "./sleep/stopped.ts";
+import { voiceServer } from "./voice/server.ts";
 import { B } from "./lang/index.ts";
 import { descendsFrom, peerPid } from "./peer.ts";
 
@@ -17,10 +19,13 @@ export type Request =
   | { cmd: "status" }
   | TellRequest
   | { cmd: "wake"; region: string; text: string }
+  | SpeechRequest
   | { cmd: "remind"; text: string }
   | { cmd: "events"; n?: number; full?: boolean }
   | { cmd: "sleep"; reason?: string }
   | { cmd: "pageturn" }
+  | { cmd: "login-check" }
+  | { cmd: "env"; deep?: boolean; lang?: string }
   | { cmd: "sleep-plan" }
   | { cmd: "sleep-bank-import"; file: string; tag: string; layer: "resident" | "searchable" | "archive" }
   | { cmd: "sleep-bank-stats" }
@@ -41,6 +46,9 @@ export type Request =
   | { cmd: "ping" };
 
 /** 命令行写错了（不认识的词）：打用法、退出码 2，不往 hhd 发 */
+/** hh speech (#0099): say a line to the phone line, ask whether it has something to say in a pause, hang up */
+export interface SpeechRequest { cmd: "speech"; action: "say" | "poll" | "hangup" | "link" | "call" | "hint" | "brief"; text?: string; test?: boolean; public?: boolean; to?: string; /** #0136: the runner's task card (hh speech call --runner), and --dry */ runner?: unknown; dry?: boolean; /** #0152: the context the call runs on (full or fast), what it is for, the facts to use; hh speech brief: make one (--refresh: the standing one, saved) */ recipe?: string; goal?: string; facts?: string; refresh?: boolean }
+
 export class UsageError extends Error {
   constructor(message: string) { super(message); this.name = "UsageError"; }
 }
@@ -131,6 +139,61 @@ export async function handle(brain: Brain, req: Request, statusExtra?: () => Rec
     }
     case "tell": return { result: brain.inbound(tellOf(req)) };
     case "wake": brain.wakeRegion(req.region, req.text); return { ok: true };
+    case "speech": {
+      const line = brain.speechLine();
+      if (!line) return { text: "", tools: [], filtered: 0, error: B.speech.off };
+      const runner = brain.runnerLine();
+      if (req.action === "hint") return runner ? (runner.hint(req.text ?? "").why ?? B.speech.runner.hinted) : B.speech.runner.noCall;   // #0136
+      if (req.action === "hangup") {
+        brain.disarmRunner();
+        if (runner?.inCall) { runner.wrapUp("owner"); return { ok: true }; }   // #0136: it says its closing line first, then the call is hung up
+        await voiceServer()?.hangup("command");   // #0136: the call itself (it used to be the phone line's books only: the call stayed up); #0165: hh speech --hangup, not the far end
+        await line.hangup("command");
+        return { ok: true };
+      }
+      if (req.action === "link") {
+        const v = voiceServer();
+        if (!v) return B.speech.voiceOff;
+        let base = `http://${v.host}:${v.port}`;
+        if (req.public === true) { try { base = await v.openPublic(); } catch (e) { return B.speech.tunnelFailed(String(e).slice(0, 200)); } }   // #0103
+        const link = `${base}/call#c=${v.newCode({ test: req.test === true })}`;
+        return req.public === true ? B.speech.voicePublicLink(link) : B.speech.voiceLink(link);   // 自己开的隧道不用登记 voice-origins
+      }
+      if (req.action === "brief") {   // #0152
+        const b = await brain.briefNow({ ...(req.goal !== undefined ? { goal: req.goal } : {}), ...(req.refresh ? { refresh: true } : {}) });
+        return b.ok ? b.text : b.error;
+      }
+      if (req.action === "call") {   // #0133
+        const v = voiceServer();
+        if (!v) return B.speech.voiceOff;
+        let to = req.to;
+        if (req.recipe !== undefined) {   // #0152
+          const a = brain.armRecipe({ recipe: req.recipe, ...(req.goal !== undefined ? { goal: req.goal } : {}), ...(req.facts !== undefined ? { facts: req.facts } : {}), ...(req.dry === true ? { dry: true } : {}), ...(to ? { to } : {}) });
+          if (!a.ok) return a.error;
+          if (a.dry !== undefined) return a.dry;
+        }
+        if (req.runner !== undefined) {   // #0136: a card; the number is the owner's or nothing is dialled; --dry only shows what the mouth would be given
+          const a = brain.armRunner(req.runner, { dry: req.dry === true });
+          if (!a.ok) return a.error;
+          if (a.dry !== undefined) return a.dry;
+          to = a.to;
+        }
+        const r = await v.call(to);
+        if (!r || !r.ok || (r.status !== "in-progress" && r.status !== "ringing")) brain.disarmRunner();
+        if (!r) return B.speech.phone.off;
+        if (!r.ok) {
+          const p = B.speech.phone, why = r.detail ?? "";
+          if (r.why === "off") return B.speech.off;
+          return r.why === "tunnel" ? p.tunnel(why) : r.why === "url" ? p.url(why) : r.why === "dial" ? p.dial(why) : p[r.why === "not-allowed" ? "notAllowed" : r.why === "in-call" ? "inCall" : r.why === "too-many" ? "tooMany" : "notBought"];
+        }
+        if (r.status === "in-progress") return B.speech.phone.answered;
+        if (r.status === "ringing") return B.speech.phone.ringing;
+        return B.speech.phone.notAnswered(B.speech.phone.ended(r.status), r.closed);   // 复用的隧道没关，不说「关了」（review0133 ⑮）
+      }
+      if (req.action === "poll") return line.poll();
+      if (!nonEmpty(req.text)) throw new Error(B.speech.noText);
+      return line.say(req.text);
+    }
     // the role's own background work reporting back (src/repair/cli.ts keepFix): her reminder, from nobody
     case "remind": if (!nonEmpty(req.text)) throw new Error(B.control.remindNoText); brain.remind(req.text); return { ok: true };
     case "events": {
@@ -150,6 +213,14 @@ export async function handle(brain: Brain, req: Request, statusExtra?: () => Rec
     case "sleep-replay-status": return brain.sleepReplayStatus();
     case "sleep-replay-stop": return brain.sleepReplayStop();
     case "pageturn": brain.startPageTurn({ now: true }); return { ok: true };
+    // the console after a sign-in finished: tried at once, not at the next probe; a login back wakes what was kept
+    case "login-check": return { ok: await brain.checkLogin(), claudeAuth: brain.status().claudeAuth };
+    // what the role needs around it (src/env.ts), with this hhd's status; deep starts the checks that run a program or go to the network
+    case "env": {
+      let extra: Record<string, unknown> = {};
+      try { extra = statusExtra?.() ?? {}; } catch { /* the status alone */ }
+      return envReadout(brain.cfg, { deep: req.deep === true, ...(req.lang ? { lang: req.lang } : {}), status: { ...brain.status(), ...extra } });
+    }
     case "people":
       if (req.action !== "approve" || !nonEmpty(req.key)) throw new Error(B.control.peopleUsage);
       return { ok: true, approved: brain.approvePerson(req.key) };

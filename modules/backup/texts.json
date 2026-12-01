@@ -1,5 +1,6 @@
 {
   "wizardTitle": "Off-machine backup",
   "wizardAbout": "Keeps a copy of its files somewhere other than this Mac.",
-  "wizardHow": "Set up its backup job once; its manual says how."
+  "wizardHow": "Set up its backup job once; its manual says how.",
+  "manual": "set up by hand: a backup launcher with Full Disk Access (HH does not make it); when it last ran is not something HH can tell"
 }

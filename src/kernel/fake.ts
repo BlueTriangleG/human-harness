@@ -53,9 +53,13 @@ export class FakeSession implements KernelSession {
   /** 驱动设了 forkReply 才有：分叉问一次（翻页压缩），记下问了什么 */
   fork?: (text: string, opts: { timeoutMs: number }) => Promise<ForkResult>;
   readonly forked: string[] = [];
-  constructor(spec: SessionSpec, forkReply?: ((text: string, s: FakeSession) => ForkResult | Promise<ForkResult>) | null) {
+  /** 驱动设了 warmUsage 才有：预热一次（#0099 第 3 步），记下几次 */
+  warm?: () => Promise<{ input: number; cacheRead: number; cacheWrite: number; output: number } | null>;
+  warmed = 0;
+  constructor(spec: SessionSpec, forkReply?: ((text: string, s: FakeSession) => ForkResult | Promise<ForkResult>) | null, warmUsage?: ((s: FakeSession) => { input: number; cacheRead: number; cacheWrite: number; output: number } | null) | null) {
     this.spec = spec;
     this.id = spec.id;
+    if (warmUsage) this.warm = async () => { this.warmed += 1; return warmUsage(this); };
     if (forkReply) {
       this.fork = async (text: string) => {
         this.forked.push(text);
@@ -137,6 +141,8 @@ export class FakeDriver implements KernelDriver {
   }
   /** 设了就让新开的会话支持分叉（翻页压缩分叉主线）；不设 = 跟以前一样不支持 */
   forkReply: ((text: string, s: FakeSession) => ForkResult | Promise<ForkResult>) | null = null;
+  /** 设了就让新开的会话支持预热，每次给这份用量；不设 = 不支持 */
+  warmUsage: ((s: FakeSession) => { input: number; cacheRead: number; cacheWrite: number; output: number } | null) | null = null;
   /** 设了就让某些会话开不起来：返回原因就当场抛（像真 SDK 校验不过），null 照常开 */
   openError: ((spec: SessionSpec) => string | null) | null = null;
   open(spec: SessionSpec): FakeSession {
@@ -144,7 +150,7 @@ export class FakeDriver implements KernelDriver {
     if (spec.fallbackModel && spec.fallbackModel === spec.model) throw new Error("Fallback model cannot be the same as the main model. Please specify a different model for fallbackModel option.");
     const why = this.openError?.(spec) ?? null;
     if (why) throw new Error(why);
-    const s = new FakeSession(spec, this.forkReply);
+    const s = new FakeSession(spec, this.forkReply, this.warmUsage);
     this.sessions.push(s);
     return s;
   }

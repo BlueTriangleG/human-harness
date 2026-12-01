@@ -91,5 +91,7 @@
   "blockNeedsReason": "Say what it is stuck on",
   "senseNote.goals": "a goal has gone too long without progress, or is past its date",
   "wizardTitle": "Goals",
-  "wizardAbout": "Sets its own goals, from dreams to today's, and follows them through."
+  "wizardAbout": "Sets its own goals, from dreams to today's, and follows them through.",
+  "todayLine": "Goal {mark} {title}",
+  "todayNone": "Goals: none set for the day"
 }

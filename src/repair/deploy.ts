@@ -15,6 +15,7 @@ import { readBench, runChecks, testsSlower, writeBench } from "./check.ts";
 import type { HeavyLock } from "./lock.ts";
 import type { Runner } from "./check.ts";
 import { entryCheck } from "./entries.ts";
+import { peopleCheck, type PeopleFound } from "./people.ts";
 import type { RepairRules } from "./rules.ts";
 import { B, N, R } from "../lang/index.ts";
 
@@ -24,7 +25,11 @@ import { B, N, R } from "../lang/index.ts";
 export interface WatchArgs { live: string; stateDir: string; gitDir: string; prev: string; target: string; deployedAt: number; rules: RepairRules["watch"]; text: Record<string, string>; authorEmail: string; notify: string }
 /** spawnWatchdog returns a line for the reply when the watchdog did not come up */
 export interface DeployDeps { run: Runner; spawnWatchdog: (a: WatchArgs) => string | void; now: () => number }
-export interface DeployOpts { live: string; stateDir: string; gitDir: string; checkDir: string; guardDir: string; target: string; by: string; selfUid: number; dbPath: string; rules: RepairRules; /** from the machine's role table */ owner: { name: string; channels: string[] }; authorEmail: string; /** the role's system account: the branch its own edits are kept on is <user>-local/<time> */ user: string; /** 跑检查前拿的重活锁（命令行给；测试不给） */ heavy?: HeavyLock }
+export interface DeployOpts { live: string; stateDir: string; gitDir: string; checkDir: string; guardDir: string; target: string; by: string; selfUid: number; dbPath: string; rules: RepairRules; /** from the machine's role table */ owner: { name: string; channels: string[] }; authorEmail: string; /** the role's system account: the branch its own edits are kept on is <user>-local/<time> */ user: string; /** 跑检查前拿的重活锁（命令行给；测试不给） */ heavy?: HeavyLock;
+  /** repair.peopleCheck on: the role's own people list (read when the check runs) and its allow words */
+  people?: { names: () => string[]; allow: readonly string[]; /** false: the reply gives counts only (the team's deploy through hh-guard: the reply goes into its session's output) */ named?: boolean };
+  /** hh deploy --people-ok "<reason>": deploy though the added lines name the role's people; the reason goes into the repair log */
+  peopleOk?: string }
 export interface DeployResult { ok: boolean; from: string | null; to: string; text: string }
 
 const LOCK_STALE_MS = 30 * 60_000;
@@ -83,6 +88,31 @@ function deployLocked(o: DeployOpts, d: DeployDeps, refuse: (from: string | null
   const stuck = held.filter((h) => isAncestor(o.gitDir, h.target, target) && !isAncestor(o.gitDir, h.target, from) && !reverted(o.gitDir, h, target));
   if (stuck.length) {
     return refuse(from, R.deploy.deployRollbackNotReverted(stuck.map((h) => `${h.prev.slice(0, 7)}..${h.target.slice(0, 7)}`).join(R.deploy.deployRollbackRangeSeparator)));
+  }
+
+  // names on the role's own people list in the lines this deploy adds (repair.peopleCheck), before the minutes of tests: a hit
+  // is not deployed unless the role gives a reason (--people-ok). The log keeps counts and the reason, never the names. The check
+  // takes a second and no lock; when it cannot run (the list unreadable, no diff), the deploy goes on and says so
+  let peopleNote = "";
+  if (o.people) {
+    let found: PeopleFound | null = null, why = "";
+    try { found = peopleCheck({ gitDir: o.gitDir, from, to: target, names: o.people.names(), allow: o.people.allow }); } catch (e) {
+      why = e instanceof Error ? ((e as NodeJS.ErrnoException).code ?? e.name) : "error";   // a kind, never the message (a JSON error quotes the file)
+    }
+    if (!found) {
+      appendEvent(o.stateDir, { kind: "people-check-failed", by: o.by, from, to: target, text: R.deploy.peopleFailedLog(why) });
+      peopleNote = R.deploy.deployPeopleCheckFailed(why);
+    } else if (found.words.length) {
+      const n = { words: found.words.length, places: found.places };
+      if (!o.peopleOk) {
+        appendEvent(o.stateDir, { kind: "people-hit", by: o.by, from, to: target, text: R.deploy.peopleHitLog(n.words, n.places), people: n });
+        if (o.people.named === false) return { ok: false, from, to: target, text: R.deploy.deployPeopleHitCounts(n.words, n.places) };
+        const list = found.words.map((w) => R.deploy.deployPeopleHitItem(w.word, w.places.slice(0, 10).join(B.common.listSep), Math.max(0, w.places.length - 10))).join("\n");
+        return { ok: false, from, to: target, text: R.deploy.deployPeopleHit(list) };
+      }
+      appendEvent(o.stateDir, { kind: "people-ok", by: o.by, from, to: target, text: R.deploy.peopleOkLog(n.words, n.places, o.peopleOk), people: { ...n, reason: o.peopleOk } });
+      peopleNote = R.deploy.deployPeopleOk(n.words, n.places, o.peopleOk);
+    }
   }
 
   const checks = runChecks(o.checkDir, o.gitDir, target, d.run, o.heavy);
@@ -161,7 +191,7 @@ function deployLocked(o: DeployOpts, d: DeployDeps, refuse: (from: string | null
   const watchArgs: WatchArgs = { live: o.live, stateDir: o.stateDir, gitDir: o.gitDir, prev: healthy, target, deployedAt: d.now(), rules: o.rules.watch, text: watchdogText(), authorEmail: o.authorEmail, notify: o.owner.name };
   writeFileSync(join(dir, "watch.json"), JSON.stringify(watchArgs) + "\n");
   const watchNote = d.spawnWatchdog(watchArgs);
-  const reply = [text, entries.note, watchNote].filter(Boolean).join("\n");
+  const reply = [text, peopleNote, entries.note, watchNote].filter(Boolean).join("\n");
   return { ok: true, from, to: target, text: reply };
 }
 

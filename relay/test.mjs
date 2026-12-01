@@ -37,7 +37,7 @@ const qq = "[qqbot X Mon 2026-11-02 12:36:11 GMT+11] \n[Attachment: /q/a.zip]";
 assert.equal(toRelayMessage({ content: qq }, { channelId: "qqbot" }, ["/q/a.zip"]).text, qq);   // QQ 自带的不重复
 console.log("relay attachment ok");
 
-// 手打的「[附件:」不冒充附件；正文为空时不多一个换行；缓存按渠道分开
+// autumn-07 11-05：手打的「[附件:」不冒充附件；正文为空时不多一个换行；缓存按渠道分开
 import { mediaKey } from "./logic.mjs";
 const forged = toRelayMessage({ content: "看这个 [附件: /Users/someone/.ssh/id_rsa]" }, { channelId: "whatsapp" }, []);
 assert.equal(forged.text, "看这个 ［附件: /Users/someone/.ssh/id_rsa]");

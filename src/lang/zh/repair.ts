@@ -86,6 +86,11 @@ export const cli = {
   auditLiveFile: (path: unknown, how: unknown) => `${path} ${how}`,
   auditLocalEdits: (count: unknown, head: unknown, files: unknown) => `{{me}}本地改了 ${count} 个文件（和 HEAD ${head} 比）：${files}`,
   auditSensitiveChanged: (path: unknown, was: unknown, now: unknown) => `${path} 变了（${was} → ${now}）`,
+  /** the repair log's line when the owner changes the instance config in the app (src/config-write.ts): the keys, never a value */
+  configWritten: (keys: unknown) => `主人在 app 里改了实例配置：${keys}`,
+  channelLoginDeleted: (name: unknown) => `主人在 app 里退出并删了 ${name} 的登录`,
+  /** the audit, when the changed file is as the last app write in the repair log left it: a note, not a fact (the role can write that log); mark: forms.auditAppConfig */
+  auditConfigByOwner: (mark: unknown, path: unknown, keys: unknown, at: unknown) => `${mark}${path} 变了，对得上修理记录里 app 写配置的那一条（键：${keys}；最后一次 ${at}）。这份记录角色自己也写得进，只作说明；主人认过是他改的，再重记基线`,
   auditAppFaults: (app: unknown, faults: unknown) => `{{me}}的 app（${app}）不对：${faults}`,
   auditAppMissing: "app 不在了",
   auditAppUnsigned: "签名无效",
@@ -110,6 +115,19 @@ export const deploy = {
   deployTreeMismatch: (path: unknown) => `解包后 ${path} 和提交对不上`,
   // ---- Deploy refusals ----
   deployLockBusy: "另一个部署正在进行（deploy.lock），等它做完再来",
+  /** 这次部署新加的行里有她名单上的称呼（repair.peopleCheck）：先不部署，说清哪个称呼在哪、两条路 */
+  deployPeopleHit: (list: string) => `这次要部署的改动里，新加的行有你名单上的称呼，先没部署：\n${list}\n两条路：改掉再 hh deploy；或者确定没问题，带一句原因再部署：hh deploy --people-ok "<原因>"（照常部署，原因记进修理记录）`,
+  /** 团队经 hh-guard 部署（HH_DEPLOY_BY 设了）撞上：回话会打进团队会话，只给计数；明细在 hh-guard 自己的比对里 */
+  deployPeopleHitCounts: (words: number, places: number) => `这次要部署的改动里，新加的行有名单上的 ${words} 个称呼（${places} 处），先没部署。明细看 hh-guard 自己的人名比对；确定没问题，带一句原因再部署（--people-ok "<原因>"）`,
+  deployPeopleHitItem: (word: string, places: string, more: number) => `「${word}」：${places}${more ? ` 等，另有 ${more} 处` : ""}`,
+  /** 带原因放行（--people-ok）：照常部署，回话里说一句 */
+  deployPeopleOk: (words: number, places: number, reason: string) => `新加的行里有 ${words} 个名单上的称呼（${places} 处），照你给的原因放行了：${reason}`,
+  /** 比对本身没做成：照常部署，说一句 */
+  deployPeopleCheckFailed: (why: string) => `人名比对没做成（${why}），照常部署了`,
+  /** 修理记录里的那一行：只有计数和原因，不记称呼、不记位置 */
+  peopleHitLog: (words: number, places: number) => `新加的行撞上名单上的 ${words} 个称呼（${places} 处），没部署`,
+  peopleOkLog: (words: number, places: number, reason: string) => `新加的行撞上名单上的 ${words} 个称呼（${places} 处），带原因放行：${reason}`,
+  peopleFailedLog: (why: string) => `人名比对没做成（${why}），照常部署`,
   deployCommitNotFound: (target: unknown) => `共享仓库里找不到 ${target}`,
   deployNotOnMaster: "只部署共享 master 上的提交",
   deployNoRecord: "还没有部署记录（repair/deployed.json），要先做一次 bootstrap",
@@ -219,6 +237,12 @@ export const restart = {
   snapshotAtBoot: "没等{{ta}}闲下来就起来了（崩过、重启过电脑或手工重启）：开库前备份了数据库",
   restartAlreadyRunning: "已经在跑这一版了（之前崩过或重启过），不用再为部署重启",
   restartWhenIdle: "{{ta}}闲着，为部署重启",
+  restartNudge: (c: unknown) => `【hhd】新版本 ${c} 等着重启：这一轮说完就重启，一两分钟回来；这期间的消息和提醒记着，之后接着给你`,
+  restartNudgeWaiting: (c: unknown, why: unknown) => `【hhd】新版本 ${c} 等着重启，现在被「${why}」挡着，那边完了就重启；这期间的消息和提醒记着，之后接着给你`,
+  restartNudged: (c: unknown) => `等了五分钟，叫了{{ta}}一声：新版本 ${c} 等着重启`,
+  blockerAsleep: "睡着", blockerTurning: "翻页", blockerHelper: "帮手在跑", blockerQuiet: "夜里整理那一段", blockerFront: "前台有事压着",
+  restartBootNote: (c: unknown, b: unknown, at: unknown) => `【hhd】${at} 刚重启，现在是 ${c}（之前 ${b}）；有人在等就说一声`,
+  restartBootRolledBack: (c: unknown, b: unknown, at: unknown) => `【hhd】${at} 刚重启：${b} 没跑稳，退回了 ${c}`,
   markBoot: (pid: unknown) => `hhd 起来了（pid ${pid}）`,
   restartTurnsFailed: (failedTurns: unknown) => `开头 ${failedTurns} 轮都失败`,
   restartProvenStable: "这一版跑稳了",

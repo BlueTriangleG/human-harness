@@ -66,13 +66,13 @@ export default defineModule({
   check: async (m) => {
     return [
     !existsSync(python(m))
-      ? { status: "setup", text: "no Python environment yet: hh modules run bilibili ../bin/setup.sh" }
+      ? { status: "setup", text: m.text("noPython") }
       : serverCanStartNow(m)
-        ? { status: "ok", text: "Python environment in place" }
-        : { status: "setup", text: "the Python environment is there but its packages did not install (bilibili-api-python needs a newer Python): the B站 tools are off until bin/setup.sh succeeds" },
+        ? { status: "ok", text: m.text("pythonOk") }
+        : { status: "setup", text: m.text("packagesFailed") },
     existsSync(join(at(m, "dataDir", ""), "credential.json"))
-      ? { status: "ok", text: "a B站 login is stored (auth_status tells whether it still holds)" }
-      : { status: "setup", text: "no B站 login yet: log in to bilibili.com in the role's own Chrome, then call auth_sync" },
+      ? { status: "ok", text: m.text("loggedIn") }
+      : { status: "setup", text: m.text("noLogin") },
     ];
   },
 });

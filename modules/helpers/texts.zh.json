@@ -5,6 +5,14 @@
   "eventQuota": "额度用完了：",
   "eventFailed": "出错停了：",
   "unseenWhileWorking": "【{me}在你干活时说的，你刚才没看到】\n{list}",
+  "halfNudge": "接着做完再回，别半句收尾",
+  "logHalfNudge": "{name}：这一轮停在预告上（{rule}），自动催了一次，没叫醒主线：{head}",
+  "eventNudged": "（自动催过一次）",
+  "eventToolPending": "（话说完了、工具调用还挂着没跑）",
+  "eventBodyBeforeNudge": "催之前：\n{before}\n\n催之后：\n{after}",
+  "logStopReread": "{name}：Stop 钩子读到的最后一条还不是 end_turn，重读了 {n} 次（{sec} 秒）：{result}",
+  "rereadFound": "读到了",
+  "rereadNot": "还是没有，照现在读到的走",
   "eventDone": "回完了：{first_line}",
   "logRespawn": "bg 任务 {bg_id} 的 respawnFlags 里没有 --settings，重拉时补上整套选项",
   "logStuck": "bg {bid} 起步卡住（no prompt），{next}",
@@ -109,5 +117,7 @@
   "dispatchDone": "后台任务跑完了（退出码 {rc}）：{desc}。目录 {dir}。马上去检查 RESULT，合格就主动告诉 {owner}，别等人问。",
   "senseNote.cc": "帮手会话回完话、出错、额度用完、很久没动静",
   "wizardTitle": "帮手",
-  "wizardAbout": "长一点的活交给 Claude Code 帮手去做，做完会叫它。"
+  "wizardAbout": "长一点的活交给 Claude Code 帮手去做，做完会叫它。",
+  "untrusted": "Claude Code 还没信任 {dir}，那里的帮手只能用 claude -p 跑（额度大约两倍）：在那个目录里跑一次 claude，点同意",
+  "ok": "帮手的命令能用"
 }

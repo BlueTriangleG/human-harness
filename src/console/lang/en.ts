@@ -20,5 +20,10 @@ import { settings } from "./en/settings.ts";
 import { machine } from "./en/machine.ts";
 import { wizard } from "./en/wizard.ts";
 import { openai } from "./en/openai.ts";
+import { signin } from "./en/signin.ts";
+import { env } from "./en/env.ts";
+import { cfg } from "./en/cfg.ts";
+import { chan } from "./en/chan.ts";
+import { upd } from "./en/upd.ts";
 
-export const en: ConsolePack = { common, api, shell, regions, brain, timeline, side, gate, memory, prompt, events, health, notebook, chat, now, settings, machine, wizard, openai };
+export const en: ConsolePack = { common, api, shell, regions, brain, timeline, side, gate, memory, prompt, events, health, notebook, chat, now, settings, machine, wizard, openai, signin, env, cfg, chan, upd };

@@ -290,6 +290,12 @@ export const PROMPT_FIXTURES = {
     [{ who: "老林", channel: "whatsapp", target: "+00 000 0001", notSent: [], unsure: [], withheld: [BUBBLE_41, "等我十分钟"] }],
     [{ who: "小禾", channel: "whatsapp", target: "+00 000 0002", group: false, notSent: [], unsure: [], withheld: [] }],
   ],
+  // 名单里认得的人给名字，认不出的给原样的发送目标
+  finalReplyHeld: [["老林", 90, "院子里那批樟木都收进棚子了\n\n油布也盖好了", "想起来的笔记：\n· 没看过就说收好了：先去棚子里看一眼"]],
+  heldBehind: [["老林"], ["+00 000 0002"]],
+  claimNote: [[{ words: ["多半是"], who: "老林", checks: [] }, ""], [{ words: ["是因为", "原因是"], who: null, checks: ["Bash tail -5 /tmp/cf-call.log", "Read /home/role/w/棚子.md"] }, "想起来的笔记：没看过就说收好了：先去棚子里看一眼"]],
+  claimHeld: [[{ words: ["弄完了"], who: "老林", checks: [] }, ""], [{ words: ["多半是"], who: "老林", checks: ["Bash ls ~/w"] }, "想起来的笔记：没看过就说收好了：先去棚子里看一眼"]],
+  finalClaimHeld: [["老林", 90, "多半是昨晚的雨把油布吹开了", "你说了「多半是」，这一轮（从 老林 那条起）没查过它。查一下，或者写拿不准。"]],
   // 谁要做的四种（有原话有人、有原话没人、没原话有人、自己的）；估没估、跟进、卡住（给了、null、没写）、上次还差、笔记、聊天（有、只有空白、没有）、记录空不空
   lookAgain: [
     [{
@@ -428,6 +434,23 @@ export const PROMPT_FIXTURES = {
   ],
   EXAM_HIDDEN_SETTER: [[MATERIAL, BEFORE, 4], ["  ", BEFORE, 2]],
   browserPortTaken: [[19123]],
+  REFLECT: {
+    head: [[10, "02:55"], [7, "03:00"]],
+    list: [["reflect/topics.md", 8], ["reflect/topics.md", 1]],
+    last: [["reflect/2026-11-24.md"]],
+    item: [[1, 8, "实现短期长期目标：离短期、长期目标近了还是远了，明天先做哪一件"]],
+    how: [["reflect/2026-11-25.md"]],
+    lineRecur: [["发视频前先看一遍封面和标题（视频 · 发布，notes/视频/发布.md，l:0412）；2026-11-25；出处 #88213；当时在做：上传今天的片子"]],
+    lineRecurMounted: [["回群里的消息先看有没有 @ 我（聊天 · 回话，notes/聊天/回话.md，l:0207）；2026-11-25；出处 #88302；当时在做：回群消息"]],
+    lineTask: [["done", "剪完第五集"], ["follow", "等编辑回话"], ["dropped", "换封面"], ["paused", "整理素材"], ["doing", "写脚本"]],
+    lineMore: [["手上的事", 3], ["你说出口的这类话", 2]],
+    lineFocus: [[4, 2], [0, 0]],
+    lineTalked: [["老林", 12, 10], ["阿青", 1, 0]],
+    lineTalkedOthers: [[2]],
+    lineSaid: [["好了，改完了。", "老林", "14:02"], ["原因是网络断了", "名单外的人", "21:40"]],
+    land: [[["教训写进笔记本", "系统要改的记进毛病本（memory/bugs.md）", "目标要调的用 goals 改"]], [[]]],
+    next: [[2, 8, "系统升级：哪里不顺手、该修什么", "02:55", "reflect/2026-11-25.md"], [8, 8, "又犯和被纠正：页就在眼前为什么没照做", "02:55", "reflect/2026-11-25.md"]],
+  },
 } satisfies PromptFixtures;
 
 // ---- 人格前缀（src/persona/persona.ts） ----

@@ -7,5 +7,5 @@ export default defineModule({
   name: "backup",
   summary: "an off-machine copy of the role's workspace and state, by a launcher a person sets up once",
   requires: { setup: ["a backup launcher with Full Disk Access, run by launchd, copying the role's directory off the machine"] },
-  check: async () => [{ status: "setup", text: "set up by hand: a backup launcher with Full Disk Access (HH does not make it)" }],
+  check: async (m) => [{ status: "setup", text: m.text("manual") }],
 });

@@ -8,7 +8,7 @@
     --fingerprint：只打印一行 sha256（按 序号/方向/人/正文 算），发送前后两次核对用，不打印正文
 只读打开 ~/.hh/hh.db。命令行默认带上切换时从 OpenClaw 导入的旧对话（--new-only 不要）；
 import 用的 load() 默认不带（睡眠整理那边 OpenClaw 记录里本来就有）。
-别的脚本 import 用：load(since_ms, until_ms, who=None) -> [dict(seq, ts, who, name, dir, channel, text)]
+别的脚本 import 用：load(since_ms, until_ms, who=None) -> [dict(seq, ts, who, name, dir, channel, text)]；电话里的行 channel 是 voice，另带 call（那通的编号）
 """
 import datetime as dt
 import hashlib
@@ -62,16 +62,22 @@ def load(since_ms=0, until_ms=None, who=None, db=None, reg=None, imported=False)
     until_ms = until_ms if until_ms is not None else 1 << 62
     conn = sqlite3.connect(f"file:{db or DB}?mode=ro", uri=True, timeout=30)
     try:
-        rows = conn.execute("select seq, ts, kind, src, text, meta from central "
-                            "where ts >= ? and ts < ? and kind in ('input', 'note') order by seq", (since_ms, until_ms)).fetchall()
+        rows = conn.execute("select seq, ts, kind, src, text, meta from central where ts >= ? and ts < ? "
+                            "and (kind in ('input', 'note') or (kind = 'say' and src = 'speech')) order by seq", (since_ms, until_ms)).fetchall()
     finally:
         conn.close()
-    out = []
-    for seq, ts, kind, src, text, meta in rows:
+    def meta_of(meta):
         try:
-            m = json.loads(meta) if meta else {}
+            return json.loads(meta) if meta else {}
         except ValueError:
-            m = {}
+            return {}
+    rows = [(seq, ts, kind, src, text, meta_of(meta)) for seq, ts, kind, src, text, meta in rows]
+    # a phone call's lines (src/speech/line.ts): his have voice and the call's id, hers are the speech region's say with the
+    # same id; who she was talking to is who called (the call's id is when it opened). Test calls are not conversations
+    call_who = {m.get("call"): people.by_name.get(m.get("from")) for _, _, kind, src, _, m in rows
+                if kind == "input" and src == "外界" and m.get("voice") and not m.get("test")}
+    out = []
+    for seq, ts, kind, src, text, m in rows:
         if m.get("imported"):
             if not imported:
                 continue
@@ -85,6 +91,16 @@ def load(since_ms=0, until_ms=None, who=None, db=None, reg=None, imported=False)
             rt = m.get("replyTo") or {}
             p = people.of_target(rt.get("target")) or people.by_name.get(m.get("from"))
             rec = {"dir": "in", "channel": m.get("channel") or rt.get("channel"), "text": text}
+        elif kind == "input" and src == "外界" and m.get("voice"):   # his words on a call (no human flag: that would let a spoken line pass for a repair approval)
+            if m.get("test"):
+                continue
+            p = people.by_name.get(m.get("from"))
+            rec = {"dir": "in", "channel": "voice", "call": m.get("call"), "text": text}
+        elif kind == "say" and src == "speech":   # hers on a call: only what was played (a held turn withdrawn is never written)
+            if m.get("test"):
+                continue
+            p = call_who.get(m.get("call"))
+            rec = {"dir": "out", "channel": "voice", "call": m.get("call"), "text": text}
         elif kind == "note" and m.get("sent"):
             p = people.of_target(m.get("to"))
             rec = {"dir": "out", "channel": None, "text": SENT.sub("", text, count=1)}

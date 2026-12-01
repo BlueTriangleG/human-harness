@@ -29,7 +29,7 @@ function seed(db: ReturnType<typeof openDb>): void {
   assoc(L(2026, 11, 12, 11), "main", "wake", '[{"id":"p9","p":0.9}]', 1);           // shadow：不算
   assoc(L(2026, 11, 12, 12), "side-1", "helper", '[{"id":"p9","p":0.9}]', 0);       // 帮手挂的：不算
   assoc(L(2026, 11, 12, 12), "main", null, '[{"id":"p9","p":0.9}]', 0);             // binding 是 NULL：照学习的 SQL 不算
-  assoc(L(2026, 11, 11, 15), "side-1", "on_it", '[{"id":"p4","p":0.9}]', 0);
+  assoc(L(2026, 11, 11, 15), "side-1", "on_it", '[{"id":"k1","p":0.95,"pinned":true},{"id":"k2","p":0,"linked":true},{"id":"p4","p":0.9}]', 0);   // 开工页和它连着的页（#0116）：跟 carry 一样不算
   const open = (at: number, region: string, page: string): void => ins("INSERT INTO learn_open (at, region, page_id) VALUES (?, ?, ?)", at, region, page);
   open(L(2026, 11, 12, 10, 20), "main", "p1");      // 30 分钟内、同一个脑区：算
   open(L(2026, 11, 12, 10, 40), "main", "p2");      // 过了 30 分钟：不算
@@ -103,7 +103,7 @@ test("numbers：团队目录（实例配置 metrics.teamDirs）——那个目�
 
   const text = renderNumbers([with12!], { tz: TZ });
   assert.match(text, /用量当量 HH \/ 帮手 \/ 团队 \/ 回放 \/ 其他 \|/);
-  assert.match(text, /\| 8（0 \/ 2 \/ 3 \/ 1 \/ 2） \|$/m, "合计和五个去向，按 HH / 帮手 / 团队 / 回放 / 其他 的顺序");
+  assert.match(text, /\| 8（0 \/ 2 \/ 3 \/ 1 \/ 2） \| - \|$/m, "合计和五个去向，按 HH / 帮手 / 团队 / 回放 / 其他 的顺序");
 });
 
 test("numbers：五个数按她的日子切天——又犯、纠正、翻开率照学习的口径，被叫醒数 main wake（没有就退回主线回合数），额度数读数（重置也认），用量按消息去重", () => {
@@ -118,6 +118,8 @@ test("numbers：五个数按她的日子切天——又犯、纠正、翻开率�
   assert.equal(d11!.corrections, 1);
   assert.deepEqual([d12!.mounted, d12!.opened], [3, 1], "carry、shadow、帮手挂的、binding 是 NULL 的都不算；30 分钟外的不算");
   assert.equal(d12!.mounts, 2, "有挂载的联想次数");
+  const byB = Object.values(d12!.byBinding).reduce((s, b) => [s[0]! + b.mounted, s[1]! + b.opened], [0, 0]);
+  assert.deepEqual(byB, [d12!.mounted, d12!.opened], "按时机分开的加起来就是总数（11-25 起看各自的率）");
   assert.equal(d12!.strongPastes, 3, "强教训：有 loud 数 loud，没有就数 hits；handover 的不算");
   assert.deepEqual([d11!.mounted, d11!.opened], [1, 0], "别的脑区翻的不算");
   assert.equal(d12!.wakes, 3);

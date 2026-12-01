@@ -34,6 +34,8 @@ function renderList() {
     const who = el("span", "mwho");
     who.append(el("b", null, r.name), el("span", "msub", T("machine.roleSub", { account: r.account || "—", state: word })));
     b.append(el("i", "mdot " + k), who);
+    // signed out of Claude, or something around it broken (its settings → environment says what)
+    if (r.signedOut || r.needsYou) b.append(el("span", "mneeds", T("machine.needsYou")));
     b.addEventListener("click", () => { picked = r.port; showMachine("roles"); });
     const li = el("li");
     li.append(b);
@@ -68,6 +70,7 @@ function renderMonitor() {
     const c = el("article", "mcard");
     const h = el("h3");
     h.append(el("i", "mdot " + k), document.createTextNode(r.name + " "), el("span", "msub", word));
+    if (r.signedOut || r.needsYou) h.append(" ", el("span", "mneeds", T("machine.needsYou")));
     c.append(h);
     if (!r.up) { c.append(el("p", "hint", T("machine.noAnswer", { port: r.port }))); return c; }
     c.append(line(T("machine.regions"), r.busy ? T("machine.state.busy") : T("machine.allIdle")));

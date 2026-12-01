@@ -14,6 +14,9 @@
 //   one kept as human-harness.previous. The roles running from it keep their data (~/HH/<id>): their console and the
 //   module services restart at once on the new code, each role's hhd once it is calm (src/hhd.ts sees the version change).
 // - --rollback: the kept one goes back in place the same way.
+// - --upgrade: an upgrade or nothing (the owner's app runs it so, src/upgrade.ts): when there is no older HH there to
+//   upgrade, it says so and stops, and no setup runs. A version before this flag hands it to setup, whose role step
+//   stops at it as a flag it does not know.
 // - the same version (or a newer one) there: it says so, and runs that one's setup, for another role.
 // Every swap is journaled (human-harness.swap.json, a rename at a time): one cut short is undone by the next run, so no
 // half an HH is ever in place, and the copy made beside it by a run that died is cleared.
@@ -29,8 +32,8 @@ const from = join(dirname(fileURLToPath(import.meta.url)), "..");
 const to = process.env.HH_INSTALL_DIR || join(homedir(), ".local", "share", "human-harness");
 const PREV = `${to}.previous`, JOURNAL = `${to}.swap.json`;
 const argv = process.argv.slice(2);
-const rollback = argv.includes("--rollback");
-const args = argv.filter((a) => a !== "--rollback");
+const rollback = argv.includes("--rollback"), upgradeOnly = argv.includes("--upgrade");
+const args = argv.filter((a) => a !== "--rollback" && a !== "--upgrade");
 
 // in one language, as ./setup picks it: --lang's, else the terminal's, else both
 const flag = args[args.indexOf("--lang") + 1];
@@ -192,6 +195,11 @@ if (there && newer(mine, there)) {
   }
 }
 
+if (upgradeOnly) {
+  say(there ? `Not upgraded: HH ${there} is in ${to}, and this is ${mine}${declined ? "" : ", not newer"}. Nothing else is done (--upgrade).` : `Not upgraded: there is no HH in ${to}. Nothing else is done (--upgrade).`,
+    there ? `没有升级：${to} 里是 HH ${there}，这次的是 ${mine}${declined ? "" : "，不比它新"}。别的什么都没做（--upgrade）。` : `没有升级：${to} 里没有 HH。别的什么都没做（--upgrade）。`);
+  process.exit(1);
+}
 if (there && declined) {
   say(`Not upgraded: HH ${there} stays in ${to}. Running its setup, for another role.`, `没有升级：${to} 里还是 HH ${there}。跑它的 setup，再建一个角色。`);
 } else if (there) {

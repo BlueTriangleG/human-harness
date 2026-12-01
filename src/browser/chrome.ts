@@ -21,6 +21,12 @@ export interface ChromeOptions {
   logins?: string;
   /** 测试用：不弹窗口 */
   headless?: boolean;
+  /** Tests only: --use-mock-keychain, so a throwaway profile never asks this Mac's keychain for the cookie key (after a reboot
+   *  that ask can wait for a person and hang the test, 11-26) */
+  mockKeychain?: boolean;
+  /** How long reading a site's cookies may take (config browser.cookiesTimeoutMs; default 20 s): the cookie key is in this
+   *  Mac's keychain, which may wait for a person to allow it (after a reboot, 11-26) */
+  cookiesTimeoutMs?: number;
   /** 测试用：这台机器上所有进程的命令行（默认 /bin/ps）；读不出来就抛，或给空的 */
   listProcs?: () => Promise<string[]>;
 }
@@ -96,7 +102,7 @@ export class Chrome {
     mkdirSync(this.o.userDataDir, { recursive: true });
     const child = spawn(this.o.chrome, [
       `--remote-debugging-port=${this.port}`, `--user-data-dir=${this.o.userDataDir}`, ...FLAGS,
-      ...(headless ? ["--headless=new"] : []), "about:blank",
+      ...(headless ? ["--headless=new"] : []), ...(this.o.mockKeychain ? ["--use-mock-keychain"] : []), "about:blank",
     ], { detached: true, stdio: "ignore" });
     child.on("error", () => {});
     child.unref();
@@ -271,9 +277,14 @@ export class Chrome {
       try {
         await p.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => {});
         await sleep(3000);
-        return await context.cookies(url);
+        // the read waits on the keychain for as long as nobody allows it: given up in time, the finally closes what was opened
+        const ms = this.o.cookiesTimeoutMs ?? 20_000;
+        let timer: NodeJS.Timeout | undefined;
+        const late = new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(B.chrome.cookiesKeychain(Math.round(ms / 1000)))), ms); });
+        try { return await Promise.race([context.cookies(url), late]); } finally { clearTimeout(timer); }
       } finally {
-        await p.close().catch(() => {});
+        // a Chrome held at the keychain may not answer closing the tab either: not waited on past 2 s, so it is still stopped
+        await Promise.race([p.close().catch(() => {}), sleep(2_000)]);
       }
     } finally {
       if (started) await this.stop();

@@ -37,6 +37,11 @@ import { healthRoutes } from "./routes/health.ts";
 import { notebookRoutes } from "./routes/notebook.ts";
 import { settingsRoutes } from "./routes/settings.ts";
 import { OPENAI_WRITES, openaiRoutes, openaiWrite, type OpenAIOptions } from "./routes/openai.ts";
+import { CLAUDE_WRITES, claudeRoutes, claudeWrite, type ClaudeOptions } from "./routes/claude.ts";
+import { envBroken, envRoutes, type EnvOptions } from "./routes/env.ts";
+import { CONFIG_WRITES, configRoutes, configWrite, type ConfigOptions } from "./routes/config.ts";
+import { CHANNEL_WRITES, channelRoutes, channelWrite, type ChannelOptions } from "./routes/channels.ts";
+import { UPGRADE_WRITES, upgradeRoutes, upgradeWrite, type UpgradeOptions } from "./routes/upgrade.ts";
 import { summaryOf } from "./machine.ts";
 import { machineRoutes } from "./routes/machine.ts";
 import { request } from "../control.ts";
@@ -106,6 +111,16 @@ export interface ConsoleOptions {
   tell?: TellOptions;
   /** settings → memory and learning: the role's OpenAI key (routes/openai.ts); its writes need the write ports (tell) too */
   openai?: OpenAIOptions;
+  /** settings → Claude login: the role's login, and signing in again (routes/claude.ts); its writes need the write ports (tell) too */
+  claude?: ClaudeOptions;
+  /** settings → environment: what the role needs around it (routes/env.ts); its broken items are the summary's needsYou */
+  env?: EnvOptions;
+  /** settings → environment: the instance config the owner changes from the page (routes/config.ts); its writes need the write ports (tell) too */
+  config?: ConfigOptions;
+  /** settings → environment, channels: connect, pair, restart, disconnect, delete a login (routes/channels.ts); its writes need the write ports (tell) too */
+  channels?: ChannelOptions;
+  /** settings → environment, version: upgrading this machine's HH, or the kept one back (routes/upgrade.ts); its writes need the write ports (tell) too */
+  upgrade?: UpgradeOptions;
   /** the role's id (/api/pair/status gives it, hh console --as names the token file by it) */
   role?: string;
   /** what the owner types to open this console with the talk pane ({cmd} in the page's texts) */
@@ -162,7 +177,7 @@ export function createConsole(o: ConsoleOptions): Server {
   // 各页的接口：地址 → 处理函数（地址都以 / 开头，不会撞上对象自带的属性；还是放进 Map 里查）
   const site: Site = { o, now, withDb };
   const routes = new Map<string, Handler>(Object.entries({
-    ...brainRoutes(site), ...memoryRoutes(site), ...promptRoutes(site), ...eventRoutes(site), ...gateRoutes(site), ...healthRoutes(site), ...notebookRoutes(site), ...settingsRoutes(site), ...openaiRoutes(site), ...machineRoutes(site),
+    ...brainRoutes(site), ...memoryRoutes(site), ...promptRoutes(site), ...eventRoutes(site), ...gateRoutes(site), ...healthRoutes(site), ...notebookRoutes(site), ...settingsRoutes(site), ...openaiRoutes(site), ...claudeRoutes(site), ...envRoutes(site), ...configRoutes(site), ...channelRoutes(site), ...upgradeRoutes(site), ...machineRoutes(site),
   }));
   // 骨架每个语言各出一份（启动时就出：骨架里写了包里没有的条目，起不来）
   const base: Params = { me: o.names?.me ?? "", owner: o.names?.owner ?? "", ta: o.names?.ta || o.names?.me || "", cmd: o.command ?? "", grants: o.grants ?? "" };
@@ -178,7 +193,8 @@ export function createConsole(o: ConsoleOptions): Server {
       try { const r = await routes.get(path)?.({ q: new URLSearchParams(), tx, told }); return r && r.code === 200 ? r.body : null; } catch { return null; }
     };
     const [st, inc, load] = await Promise.all(["/api/status", "/api/incidents", "/api/load"].map(ask));
-    return summaryOf(st, inc, load, now());
+    const broken = o.env ? (await envBroken(o.env, o.sockPath, now())).length : 0;
+    return summaryOf(st, inc, load, now(), broken);
   };
 
   /** when the tells of the last minute were taken */
@@ -215,6 +231,10 @@ export function createConsole(o: ConsoleOptions): Server {
     }
     if (!tokenMatches(t.tokenFile, tokenOf(req), t.guard)) { refuse("token"); return; }
     if (o.openai && OPENAI_WRITES.includes(path)) { const r = await openaiWrite(o.openai, path, body, tx); json(res, r.code, r.body); return; }
+    if (o.claude && CLAUDE_WRITES.includes(path)) { const r = await claudeWrite(o.claude, path, body, tx, o.sockPath); json(res, r.code, r.body); return; }
+    if (o.config && CONFIG_WRITES.includes(path)) { const r = await configWrite(o.config, path, body, tx); json(res, r.code, r.body); return; }
+    if (o.channels && CHANNEL_WRITES.includes(path)) { const r = await channelWrite(o.channels, path, body, tx); json(res, r.code, r.body); return; }
+    if (o.upgrade && UPGRADE_WRITES.includes(path)) { const r = upgradeWrite(o.upgrade, path, body, tx); json(res, r.code, r.body); return; }
     const text = typeof body.text === "string" ? body.text.trim() : "";
     if (!text || text.length > MAX_TELL) { json(res, 400, { error: tx("api.tellText", { max: MAX_TELL }) }); return; }
     // while the role is at work a tell goes in all the same: hhd shows it after the role's next tool call, or holds it for the turn's end
@@ -239,7 +259,7 @@ export function createConsole(o: ConsoleOptions): Server {
     const told = (e: unknown): string => e instanceof Told ? tx(e.key, e.params) : e instanceof Error ? e.message : String(e);
     if (!hostAllowed(req.headers.host, port)) { json(res, 403, { error: tx("api.hostOnly") }); return; }
     const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
-    if (req.method === "POST" && o.tell && ["/api/tell", "/api/pair", "/api/pair/code", ...(o.openai ? OPENAI_WRITES : [])].includes(url.pathname)) {
+    if (req.method === "POST" && o.tell && ["/api/tell", "/api/pair", "/api/pair/code", ...(o.openai ? OPENAI_WRITES : []), ...(o.claude ? CLAUDE_WRITES : []), ...(o.config ? CONFIG_WRITES : []), ...(o.channels ? CHANNEL_WRITES : []), ...(o.upgrade ? UPGRADE_WRITES : [])].includes(url.pathname)) {
       write(o.tell, req, res, url.pathname, port, tx, told).catch((e: unknown) => json(res, 500, { error: told(e) }));
       return;
     }

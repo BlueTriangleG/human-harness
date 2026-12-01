@@ -19,6 +19,7 @@ const TREE = resolve(fileURLToPath(import.meta.url), "../..");
 const ROOTS = ["apps", "bin", "bridge", "config", "docs", "modules", "ops", "personas", "src", "README.md", "README.zh-CN.md", "setup", "test"];
 const TRACES: Array<[string, RegExp]> = [
   ["a home directory", /\/Users\/(?!Shared\b)[A-Za-z]/],
+  ["a working session named after the machine's account", /\bautumn-[0-9a-f]{2}\b/],
   ["a number of eleven digits or more", /(?<![0-9A-Za-z_.-])\+?\d{11,}(?![0-9A-Za-z_])/],
 ];
 const SRC_TRACES: Array<[string, RegExp]> = [

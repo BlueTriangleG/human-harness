@@ -174,7 +174,7 @@ test("lang forms: under the reference pack the values, heads and sentences that 
   assert.deepEqual([B.brain.taskWorkLastSaid(""), B.brain.taskWorkTouched("")], ["刚说：", "刚碰过："]);
   assert.deepEqual([B.schema.likeLabelDislikeOngoing, B.schema.likeLabelLikeOngoing], ["烦着", "喜欢中"]);
   assert.deepEqual([f.page.brief, f.page.when, f.page.practice, f.page.pending, f.page.lessons, f.page.sep, f.page.colon], ["简介", "什么时候翻", "做法", "待验证", "教训", "｜", "："]);
-  assert.deepEqual(Object.values(f.page.lesson), ["教训", "什么时候", "下次", "怎么做", "怎样算做到", "犯的日子", "出处", "强度", "提醒"]);
+  assert.deepEqual(Object.values(f.page.lesson), ["教训", "什么时候", "下次", "怎么做", "怎样算做到", "犯的日子", "出处", "强度", "提醒", "拦词"]);
   assert.equal(new RegExp(f.page.ownerQuote("X")).source, "X[^「」（）]{0,8}「([^」]{1,40})」");
   assert.equal(M.central.tag, "记忆");
   assert.equal(M.recall.assocHeader, "想起来的（编号可以用 recall_event 展开）：");

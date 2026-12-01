@@ -45,6 +45,12 @@ export function nextDayStart(day: string, tz: string, nightSleep: string): numbe
   return Math.max(nightWindow(day, tz, nightSleep).from, localToUtc(y, m, d, Math.floor(DAY_START_MIN / 60), DAY_START_MIN % 60, tz));
 }
 
+/** When the day (YYYY-MM-DD) began: its 04:00, the same line as localTime */
+export function dayStart(day: string, tz: string): number {
+  const [y, m, d] = day.split("-").map(Number) as [number, number, number];
+  return localToUtc(y, m, d, Math.floor(DAY_START_MIN / 60), DAY_START_MIN % 60, tz);
+}
+
 /** 某一天（YYYY-MM-DD）的下一天 */
 export function nextDay(day: string): string {
   const d = new Date(`${day}T00:00:00Z`);

@@ -160,13 +160,13 @@ export async function takeMediaFor(cache, messageId, { wait = false, waitMs = 30
   return cache.take(messageId);
 }
 
-/** 缓存的键：渠道 + messageId（两个渠道的 id 撞上也不串） */
+/** 缓存的键：渠道 + messageId（两个渠道的 id 撞上也不串，autumn-07 11-05） */
 export function mediaKey(channel, messageId) {
   return messageId == null || messageId === "" ? null : `${channel}:${messageId}`;
 }
 
 export function toRelayMessage(event, ctx, mediaPaths = []) {
-  // 人自己打的「[附件:」换成全角，只有 relay 拼的那种是半角原样（不然谁都能手打一个「[附件: /Users/someone/.ssh/…]」冒充附件）
+  // 人自己打的「[附件:」换成全角，只有 relay 拼的那种是半角原样（不然谁都能手打一个「[附件: /Users/someone/.ssh/…]」冒充附件，autumn-07 11-05）
   const content = String(event?.content ?? "").replace(/\[附件\s*[:：]/g, "［附件:");
   // QQ 的正文里已经自带「[Attachment: 路径]」，写过的路径不重复加
   const attach = mediaPaths.filter((p) => !content.includes(p)).map((p) => `[附件: ${p}]`).join("\n");

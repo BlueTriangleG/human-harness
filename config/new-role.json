@@ -3,7 +3,10 @@
   "all": {
     "schedule": {
       "focusSlots": [],
-      "wanderEveryMinutes": 0
+      "wanderEveryMinutes": 0,
+      "reflect": {
+        "enabled": true
+      }
     },
     "learning": {
       "enabled": true,

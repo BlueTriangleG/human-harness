@@ -20,13 +20,13 @@ export default defineModule({
     const avd = String(m.config.avd ?? "");
     return [
       existsSync(join(SDK, "platform-tools", "adb")) && existsSync(join(SDK, "emulator", "emulator"))
-        ? { status: "ok", text: `adb and the emulator found under ${SDK}` }
-        : { status: "setup", text: `no adb or emulator under ${SDK} (set ANDROID_HOME, or install the SDK)` },
+        ? { status: "ok", text: m.text("sdk", { sdk: SDK }) }
+        : { status: "setup", text: m.text("noSdk", { sdk: SDK }) },
       !avd
-        ? { status: "setup", text: "no emulator named yet: modules.phone.avd" }
+        ? { status: "setup", text: m.text("noAvd") }
         : existsSync(join(homedir(), ".android", "avd", `${avd}.ini`))
-          ? { status: "ok", text: `emulator image ${avd} found` }
-          : { status: "setup", text: `no emulator image named ${avd} (~/.android/avd/${avd}.ini)` },
+          ? { status: "ok", text: m.text("avd", { avd }) }
+          : { status: "setup", text: m.text("noImage", { avd }) },
     ];
   },
 });

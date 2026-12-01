@@ -80,6 +80,11 @@ export const cli = {
   auditLiveFile: (path: unknown, how: unknown) => `${path} ${how}`,
   auditLocalEdits: (count: unknown, head: unknown, files: unknown) => `{{me}} changed ${count} files locally (against HEAD ${head}): ${files}`,
   auditSensitiveChanged: (path: unknown, was: unknown, now: unknown) => `${path} changed (${was} → ${now})`,
+  /** the repair log's line when the owner changes the instance config in the app (src/config-write.ts): the keys, never a value */
+  configWritten: (keys: unknown) => `the owner changed the instance config in the app: ${keys}`,
+  channelLoginDeleted: (name: unknown) => `the owner logged ${name} out in the app and deleted its login`,
+  /** the audit, when the changed file is as the last app write in the repair log left it: a note, not a fact (the role can write that log); mark: forms.auditAppConfig */
+  auditConfigByOwner: (mark: unknown, path: unknown, keys: unknown, at: unknown) => `${mark}${path} changed, and matches the repair log's line of the app writing the config (keys: ${keys}; last at ${at}). The role can write that log too, so it is a note: once the owner says the change was theirs, take the baseline again`,
   auditAppFaults: (app: unknown, faults: unknown) => `{{me}}'s app (${app}) is not as it was built: ${faults}`,
   auditAppMissing: "it is gone",
   auditAppUnsigned: "its signature is not valid",
@@ -102,6 +107,19 @@ export const deploy = {
   deployExtractFailed: (error: unknown) => `unpacking failed: ${error}`,
   deployTreeMismatch: (path: unknown) => `after unpacking, ${path} does not match the commit`,
   deployLockBusy: "another deploy is in progress (deploy.lock); come back when it is done",
+  /** the lines this deploy adds name people on the role's list (repair.peopleCheck): not deployed; which name where, and the two ways on */
+  deployPeopleHit: (list: string) => `The lines this deploy adds name people on your list, so it was not deployed:\n${list}\nTwo ways on: change them and hh deploy again; or, if they are fine, deploy with a reason: hh deploy --people-ok "<reason>" (it deploys as usual and the reason goes into the repair log)`,
+  /** the team's deploy through hh-guard (HH_DEPLOY_BY set) hit: the reply goes into a team session's output, so counts only; hh-guard's own check has the detail */
+  deployPeopleHitCounts: (words: number, places: number) => `The lines this deploy adds name ${words} people on the list (${places} places), so it was not deployed. The detail is in hh-guard's own people check; if they are fine, deploy with a reason (--people-ok "<reason>")`,
+  deployPeopleHitItem: (word: string, places: string, more: number) => `"${word}": ${places}${more ? `, and ${more} more` : ""}`,
+  /** deployed with a reason (--people-ok): said in the reply */
+  deployPeopleOk: (words: number, places: number, reason: string) => `The added lines name ${words} people on your list (${places} places); deployed on your reason: ${reason}`,
+  /** the check itself did not run: deployed as usual, and said */
+  deployPeopleCheckFailed: (why: string) => `The people check did not run (${why}); deployed as usual`,
+  /** the repair log's line: counts and the reason only, never the names or where they are */
+  peopleHitLog: (words: number, places: number) => `the added lines name ${words} people on the list (${places} places); not deployed`,
+  peopleOkLog: (words: number, places: number, reason: string) => `the added lines name ${words} people on the list (${places} places); deployed on a reason: ${reason}`,
+  peopleFailedLog: (why: string) => `the people check did not run (${why}); deployed as usual`,
   deployCommitNotFound: (target: unknown) => `${target} was not found in the shared repository`,
   deployNotOnMaster: "only commits on the shared master are deployed",
   deployNoRecord: "there is no deploy record yet (repair/deployed.json); a bootstrap has to be done first",
@@ -202,6 +220,12 @@ export const restart = {
   snapshotAtBoot: "came up without waiting for {{ta}} to be idle (a crash, a restart of the computer, or a restart by hand): the database was backed up before it was opened",
   restartAlreadyRunning: "this version is already running (after an earlier crash or restart); no restart needed for the deploy",
   restartWhenIdle: "{{ta}} is idle; restarting for the deploy",
+  restartNudge: (c: unknown) => `[hhd] ${c} waits to restart: I restart once this turn is done, back in a minute or two; messages meanwhile are kept for you`,
+  restartNudgeWaiting: (c: unknown, why: unknown) => `[hhd] ${c} waits to restart, held off by "${why}"; I restart once that is over; messages meanwhile are kept for you`,
+  restartNudged: (c: unknown) => `waited five minutes and told {{ta}}: ${c} waits to restart`,
+  blockerAsleep: "asleep", blockerTurning: "a page being turned", blockerHelper: "a helper's turn", blockerQuiet: "the night's tidying hours", blockerFront: "something held at the front",
+  restartBootNote: (c: unknown, b: unknown, at: unknown) => `[hhd] Restarted at ${at}: now ${c} (was ${b}); tell whoever is waiting`,
+  restartBootRolledBack: (c: unknown, b: unknown, at: unknown) => `[hhd] Restarted at ${at}: ${b} did not stay up, rolled back to ${c}`,
   markBoot: (pid: unknown) => `hhd is up (pid ${pid})`,
   restartTurnsFailed: (failedTurns: unknown) => `the first ${failedTurns} turns all failed`,
   restartProvenStable: "this version runs stable",

@@ -195,6 +195,7 @@
   "act._verify_one.7": "do not post it again; check again in a few hours, if it stays like this risk control has it",
   "act._verify_one.8": "{me} can see it; how it is for others cannot be told",
   "act._verify_one.9": "people who are not logged in see only the latest 3 comments and this one has been pushed down: whether others can see it cannot be told",
+  "act._verify_one.10": "risk control stopped the check ({code}), so it could not be checked: that is not \"not found\"; try again in a few minutes",
   "act.res.1": "cannot check",
   "act.comment_verify.1": "give bvid + rpid, or recent=N",
   "act.send_danmaku.1": "a danmaku is 1–100 characters",
@@ -309,5 +310,10 @@
   "core.explain_exc.detail": "{a}: {b}",
   "wizardTitle": "Bilibili",
   "wizardAbout": "An account of its own on Bilibili: watch videos, comment, send messages.",
-  "wizardHow": "Log it in to its own Bilibili account later; its manual says how."
+  "wizardHow": "Log it in to its own Bilibili account later; its manual says how.",
+  "noPython": "no Python environment yet: hh modules run bilibili ../bin/setup.sh",
+  "pythonOk": "Python environment in place",
+  "packagesFailed": "the Python environment is there but its packages did not install (bilibili-api-python needs a newer Python): the B站 tools are off until bin/setup.sh succeeds",
+  "loggedIn": "a B站 login is stored (auth_status tells whether it still holds)",
+  "noLogin": "no B站 login yet: log in to bilibili.com in the role's own Chrome, then call auth_sync"
 }

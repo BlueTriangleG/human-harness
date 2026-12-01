@@ -12,11 +12,20 @@ import { liveDrift } from "./audit.ts";
 import type { RepairRules } from "./rules.ts";
 import { R } from "../lang/index.ts";
 
-/** 平静 = 没睡、没在翻页、没有脑区在忙、前台没在准备或压着消息、不在专注时段、不在夜里整理那一段（和以前手工重启的规矩一样） */
+/** 平静 = 没睡、没在翻页、没有脑区在忙、前台没在准备或压着消息、不在夜里整理那一段。专注时段不算理由：专注里这一轮完了、前台闲着就是两轮之间，下一轮本来就是系统叫她，重启后接着叫（#0102） */
 export function calmNow(s: Pick<BrainStatus, "alertness" | "turning" | "regions" | "focusSlot" | "frontIdle">, now: number, tz: string, quiet: [string, string]): boolean {
-  if (s.alertness === "asleep" || s.turning || !s.frontIdle || s.focusSlot !== null || s.regions.some((r) => r.busy)) return false;
+  if (s.alertness === "asleep" || s.turning || !s.frontIdle || s.regions.some((r) => r.busy)) return false;
   const m = localTime(now, tz).minutes;
   return !(m >= parseHM(quiet[0]) && m < parseHM(quiet[1]));
+}
+
+/** 前台以外是什么挡着重启（给她的那句里说）：睡着、翻页、帮手在跑、夜里整理那一段；都不是就是前台 */
+function blocker(s: Pick<BrainStatus, "alertness" | "turning" | "regions">, now: number, tz: string, quiet: [string, string]): string {
+  const m = localTime(now, tz).minutes;
+  if (s.alertness === "asleep") return R.restart.blockerAsleep;
+  if (s.turning) return R.restart.blockerTurning;
+  if (s.regions.some((r) => r.id !== "main" && r.busy)) return R.restart.blockerHelper;
+  return m >= parseHM(quiet[0]) && m < parseHM(quiet[1]) ? R.restart.blockerQuiet : R.restart.blockerFront;
 }
 
 function readJson<T>(p: string): T | null {
@@ -46,18 +55,40 @@ export function snapshotAtBoot(stateDir: string, dbPath: string, bootCommit: str
   return path;
 }
 
+/** 部署等了这么久还没等到两轮之间：叫她一声（#0102，11-22 一直在聊，等了 6 分钟） */
+const NUDGE_MS = 5 * 60_000;
+/** 叫过她以后每次 tick 让前台先别接新的真人消息多久：比 hhd 的 30 秒一跳长，不再续（重启的条件没了）就自己放开 */
+const DRAIN_MS = 75_000;
+/** 叫过她以后最多这么久还压着消息：还没重启（拦下的回复、一直没发完的话），就不压了，照常等她闲（压着的不能一直不回） */
+const DRAIN_MAX_MS = 30 * 60_000;
+
+interface GateOpts {
+  stateDir: string; rules: RepairRules; tz: string; now: () => number; restartConsole?: () => void; bootCommit?: string | null;
+  /** 电话通着、回放在跑：不重启，也不叫她、不压消息（比两轮之间优先，#0102） */
+  holdOff?: () => boolean;
+  /** 等了 NUDGE_MS：给主线的一句（等着的重启一次；接着又部署了一版，不再叫）。回 false = 这会儿递不进去（睡着、翻页），下个 tick 再试 */
+  nudge?: (text: string) => unknown;
+  /** 除了主线这一轮没有别的挡着重启：ms 毫秒里专注、任务的下一次叫醒先别叫，两轮之间的空隙才留得到下一个 tick（#0102：专注里一轮完 1 秒就叫下一轮） */
+  holdFocus?: (ms: number) => void;
+  /** 叫过她以后：前台 ms 毫秒里先别接新的真人消息（记在 pending 里，重启后接着送） */
+  drain?: (ms: number) => void;
+}
+
 export class RestartGate {
   private calmTicks = 0;
+  /** 头一次看到这个请求、叫过她的时间（请求没了才清；请求里的 t 读不出来时从头一次看到算） */
+  private firstSeen: number | null = null;
+  private nudgedAt: number | null = null;
   /** 这次重启要做的数据库备份（部署带迁移时才有） */
   snapshot: string | null = null;
-  private readonly o: { stateDir: string; rules: RepairRules; tz: string; now: () => number; restartConsole?: () => void; bootCommit?: string | null };
+  private readonly o: GateOpts;
   /** bootCommit：这个进程起来时线上的提交（markBoot 的返回值）；请求的就是它，说明已经是新版本了，不用再重启 */
-  constructor(o: { stateDir: string; rules: RepairRules; tz: string; now: () => number; restartConsole?: () => void; bootCommit?: string | null }) { this.o = o; }
+  constructor(o: GateOpts) { this.o = o; }
 
   /** s: her status, or how to get it; only a deploy waiting for her to be calm reads it (hhd ticks every 30 s) */
   tick(s: BrainStatus | (() => BrainStatus)): "restart" | null {
     const dir = join(this.o.stateDir, "repair");
-    const req = readJson<{ commit: string; migration?: boolean }>(join(dir, "restart-request.json"));
+    const req = readJson<{ commit: string; t?: string; migration?: boolean }>(join(dir, "restart-request.json"));
     if (req && this.o.bootCommit && req.commit === this.o.bootCommit) {
       unlinkSync(join(dir, "restart-request.json"));
       appendEvent(this.o.stateDir, { kind: "restart", to: req.commit, text: R.restart.restartAlreadyRunning });
@@ -65,8 +96,27 @@ export class RestartGate {
       this.calmTicks = 0;
       return null;
     }
-    if (!req || req.commit !== readDeployed(this.o.stateDir)?.commit) { this.calmTicks = 0; return null; }
-    this.calmTicks = calmNow(typeof s === "function" ? s() : s, this.o.now(), this.o.tz, this.o.rules.restart.quiet) ? this.calmTicks + 1 : 0;
+    if (!req || req.commit !== readDeployed(this.o.stateDir)?.commit) { this.calmTicks = 0; this.firstSeen = this.nudgedAt = null; return null; }
+    const now = this.o.now(), quiet = this.o.rules.restart.quiet;
+    this.firstSeen ??= now;
+    if (this.o.holdOff?.()) { this.calmTicks = 0; return null; }
+    const st = typeof s === "function" ? s() : s;
+    let calm = calmNow(st, now, this.o.tz, quiet);
+    // 只差前台（她一轮接一轮在聊、专注里一轮接一轮）：专注和任务的下一次叫醒先别叫，空隙才留得到下一个 tick
+    const frontOnly = calmNow({ ...st, frontIdle: true, regions: st.regions.filter((r) => r.id !== "main") }, now, this.o.tz, quiet);
+    if (frontOnly) this.o.holdFocus?.(DRAIN_MS);
+    if (!calm) {
+      // 等够 NUDGE_MS 叫她一声，不管什么原因挡着（挡着的不是前台时换一句，说在等什么）；递不进去（睡着、翻页）不算叫过
+      const asked = Date.parse(req.t ?? ""), c = req.commit.slice(0, 7);
+      if (this.nudgedAt === null && now - (Number.isFinite(asked) ? Math.min(asked, this.firstSeen) : this.firstSeen) >= NUDGE_MS
+        && this.o.nudge?.(frontOnly ? R.restart.restartNudge(c) : R.restart.restartNudgeWaiting(c, blocker(st, now, this.o.tz, quiet))) !== false) {
+        this.nudgedAt = now;
+        appendEvent(this.o.stateDir, { kind: "restart", to: req.commit, text: R.restart.restartNudged(c), t: new Date(now).toISOString() });
+      }
+      // 之后前台先别接新的，压着的只有重启后还会接着送的，也算两轮之间
+      if (frontOnly && this.nudgedAt !== null && now - this.nudgedAt < DRAIN_MAX_MS) { this.o.drain?.(DRAIN_MS); calm = calmNow({ ...st, frontIdle: st.frontBetween === true }, now, this.o.tz, quiet); }
+    }
+    this.calmTicks = calm ? this.calmTicks + 1 : 0;
     if (this.calmTicks < this.o.rules.restart.calmChecks) return null;
     const t = new Date(this.o.now()).toISOString();
     unlinkSync(join(dir, "restart-request.json"));
@@ -83,6 +133,18 @@ export class RestartGate {
     unlinkSync(p);
     try { this.o.restartConsole?.(); } catch { /* 控制台起不来不影响她 */ }
   }
+}
+
+/**
+ * 起来跑的版本跟上一次起来的不一样：给主线的一句（带起来的时刻：夜里放空时提醒留到早上），她好告诉在等的人；看守退回的另说一句。
+ * 第一次起来、同一版是 null（#0102）
+ */
+export function bootNote(stateDir: string, tz: string, now: number): string | null {
+  const before = readJson<{ commit: string | null }>(join(stateDir, "repair", "boot.json"))?.commit;
+  const d = readDeployed(stateDir);
+  if (!before || !d?.commit || before === d.commit) return null;
+  const m = localTime(now, tz).minutes, at = `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  return (d.by === "watchdog" ? R.restart.restartBootRolledBack : R.restart.restartBootNote)(d.commit.slice(0, 7), before.slice(0, 7), at);
 }
 
 /** 记下这个进程起来了；返回起来时线上的提交（之后部署了别的，这个进程跑的还是它） */

@@ -1,0 +1,4 @@
+# Python packages the voice worker (src/voice/voice_worker.py) needs, in voice-pipeline's venv
+# (~/.openclaw/workspace/projects/voice-pipeline/.venv). Install: .venv/bin/python -m pip install -r <this file>
+# Only what #0143 added is pinned here; pipecat-ai and the rest were installed by hand before there was a list.
+pyrnnoise>=0.4.6   # RNNoise noise suppression (pipecat RNNoiseFilter), #0143

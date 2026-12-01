@@ -19,6 +19,7 @@ import { EV_VIEWS, loadEvList, putEvFocus, putEvSel, putEvView, refreshEvOvervie
 import { loadHealth, putHealthView } from "./health.js";
 import { NB_VIEWS, loadNotebook, putNbSel, putNbView } from "./notebook.js";
 import { keyHint, readKey } from "./settings.js";
+import { checkBar, showItem } from "./env.js";
 // ---------- 开始 ----------
 /** a browser this console does not know (not paired, or no owner's token set up yet): only how to pair it */
 function unpaired(talkOn) {
@@ -75,6 +76,11 @@ async function start() {
   const ah = location.hash === "#activity";
   if (location.hash === "#settings") setTab("settings");
   readKey().then(keyHint);   // no OpenAI key: a dot on Settings
+  // signed out of Claude, or anything around it broken: the red bar, looked at again every minute; its button opens that
+  // item in settings → environment
+  checkBar();
+  setInterval(checkBar, 60_000);
+  $("#authgo")?.addEventListener("click", () => { setTab("settings"); showItem($("#authbar").dataset.key); });
   // Human.app opens this computer's page alone (/?human#machine); #machine, #machine:monitor open it in any console
   const human = new URLSearchParams(location.search).has("human");
   if (human) document.body.classList.add("human");

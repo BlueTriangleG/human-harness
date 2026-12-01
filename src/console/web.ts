@@ -10,7 +10,7 @@ import { join } from "node:path";
 export const WEB_FILES: readonly string[] = [
   "css/base.css", "css/brain.css", "css/timeline.css", "css/side.css", "css/memory.css", "css/prompt.css", "css/events.css", "css/gate.css", "css/health.css", "css/notebook.css", "css/en.css", "css/now.css", "css/settings.css", "css/machine.css", "app/chat.css",
   "js/owner.js", "js/i18n.js", "js/core.js", "js/sent.js", "js/timeline.js", "js/sides.js", "js/brain.js", "js/toolbar.js", "js/topbar.js", "js/side.js", "js/gate.js", "js/drawer.js",
-  "js/memory.js", "js/prompt.js", "js/events.js", "js/health.js", "js/shelfmap.js", "js/notebook.js", "js/now.js", "js/settings.js", "js/openai.js", "js/machine.js", "js/notify.js", "js/nav.js", "js/start.js", "app/chat.js",
+  "js/memory.js", "js/prompt.js", "js/events.js", "js/health.js", "js/shelfmap.js", "js/notebook.js", "js/now.js", "js/settings.js", "js/openai.js", "js/claude.js", "js/env.js", "js/config.js", "js/channels.js", "js/upgrade.js", "js/machine.js", "js/notify.js", "js/nav.js", "js/start.js", "app/chat.js",
 ];
 
 const TYPES: Readonly<Record<string, string>> = {

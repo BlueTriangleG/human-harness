@@ -12,14 +12,21 @@ export type Priority = "now" | "next" | "later";
 export type KernelEvent =
   | { type: "think"; text: string }
   | { type: "say"; text: string }
+  /** 说的话还在流的时候，每来一段报一次（直连 API 的内核才报；整条说完照样再报一次 say）：电话那一路边出字边配音（#0099 第 2 步） */
+  | { type: "say-part"; text: string }
+  /** 前面报的 say-part 作废（拒了、还没说出去，换退路模型重答）：还压着没交出去的扔掉 */
+  | { type: "say-reset" }
   | { type: "act"; tool: string; input: unknown; id?: string }
   /** images：工具结果里的图片（base64），看过的东西要能翻出来 */
   | { type: "result"; tool: string; text: string; isError: boolean; images?: Array<{ mediaType: string; data: string }> }
   /** background：这一轮结束时后台还在跑的任务数（帮手、后台命令）；它们交回时内核会自己再开一轮 */
-  | { type: "turn-end"; ok: boolean; error?: string; usage: Usage; total?: TurnTotal; background?: number; backgroundTasks?: string[];
+  | { type: "turn-end"; ok: boolean; error?: string; usage: Usage; total?: TurnTotal;
+      /** 这一轮每个模型各用了多少（直连内核：被拒了换退路模型时有两个），钱按各自的价钱算 */
+      byModel?: Array<{ model: string; total: TurnTotal }>; background?: number; backgroundTasks?: string[];
       /** 这一轮第一次调用读写了多少缓存（闲了一阵以后缓存还在不在，看它）；驱动不报就没有 */ first?: FirstCall;
       /** 这一轮被模型的安全分类器拦了、没有换模型重试（内核报 model_refusal_no_fallback）：拦的类别，比如 reasoning_extraction */ refused?: string;
-      /** 这一轮被停过（CLI 那句提示、refusal 收尾、没换模型的拒绝，任一样）：不管最后成没成都报；被停过的会话 Brain 会换掉（④） */ stopped?: boolean }
+      /** 这一轮被停过（CLI 那句提示、refusal 收尾、没换模型的拒绝，任一样）：不管最后成没成都报；被停过的会话 Brain 会换掉（④） */ stopped?: boolean;
+      /** 从这一轮的消息送出算起：第一个字、第一个块（含思考）、整轮各多少毫秒；只有直连 API 的内核报（电话那一路量首字，#0099） */ timing?: TurnTiming }
   /** 订阅额度的读数（内核每次调用附带的限流信息） */
   | { type: "rate"; reading: QuotaReading }
   /** 这一轮在回哪几条消息（send 返回的编号）：每轮第一条回复上带，中途并进来的消息也会再报一次 */
@@ -27,6 +34,9 @@ export type KernelEvent =
 
 /** 这一轮所有调用加起来（含子代理）：usage 只是最后一次调用，拿它算开销会少算好几倍 */
 export interface TurnTotal { calls: number; input: number; cacheRead: number; cacheWrite: number; output: number }
+
+/** 一轮的时间（毫秒，从送出那一刻算）：这一轮没说话就没有 firstTextMs */
+export interface TurnTiming { firstTextMs?: number; firstBlockMs?: number; ms: number }
 
 /** 一轮里第一次调用的输入：没进缓存的、读缓存的、写缓存的 */
 export interface FirstCall { input: number; cacheRead: number; cacheWrite: number }
@@ -52,6 +62,11 @@ export interface Hooks {
   afterTool(): string | undefined;
   /** 每次工具调用之前：返回拒绝理由就拦下（比如非主线调用 send） */
   beforeTool(tool: string, input: unknown): string | undefined;
+  /**
+   * 这一轮到现在真说出去了几段（电话那一路：交给配音的）。拒了以后看这一次调用有没有新说出去的，决定换不换退路模型；
+   * 不设就看这一次调用出没出过字（#0099 第 3 步）
+   */
+  spokenCount?(): number;
 }
 
 export interface SessionSpec {
@@ -62,6 +77,13 @@ export interface SessionSpec {
   /** 内核发来的、值得记一笔的事（目前只有拒绝后改用 fallback）；不设就不记 */
   log?: (msg: string, fields: Record<string, unknown>) => void;
   systemAppend: string;       // 纪元前缀（会话内不变）
+  /**
+   * 前缀之后、会话开场就定下的一段（角色说明和开场的经历，#0099 第 3 步）：放进系统提示的第二块，单独打一个缓存断点，
+   * 这样第一句话就只是那句话，预热（warm）能先把它写进缓存。只有直连 API 的内核（kernel/fast.ts）认它；不设跟以前一样
+   */
+  systemTail?: string;
+  /** 退路模型顶替那一次请求，历史后面加的一条 system 话（不进历史）：电话那一路叫它只写要说出口的话（#0099 第 3 步） */
+  fallbackNote?: string;
   cwd: string;
   permissionMode: string;
   tools: ToolDef[];
@@ -99,6 +121,11 @@ export interface KernelSession {
    * （翻页压缩用：整段历史按缓存价读）。驱动不支持就没有这个方法。
    */
   fork?(text: string, opts: { timeoutMs: number }): Promise<ForkResult>;
+  /**
+   * 预热：按这个会话下一轮的样子（系统提示、工具、思考）发一次 max_tokens 0 的请求，把缓存写好或续上；不改历史、不报事件。
+   * 给这次花的用量；没 key、请求失败给 null。驱动不支持就没有这个方法（#0099 第 3 步）
+   */
+  warm?(): Promise<{ input: number; cacheRead: number; cacheWrite: number; output: number } | null>;
 }
 
 /** 分叉问一次的结果。ok=false：出错、被拦、超时（error 写原因），text 可能是半截 */

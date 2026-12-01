@@ -28,5 +28,7 @@
   "noReply": "{me} has not answered your {n} messages on {channel} in {minutes} minutes. They all reached {me} and hhd is answering, so the cause is on {me}'s own side (quota, a refusal, or a long piece of work). The watchdog has not touched {me}.",
   "senseNote.watchdog": "the comms watchdog stepped in: which channel's bridge it restarted, and whether that brought it back",
   "wizardTitle": "Channel watchdog",
-  "wizardAbout": "Keeps its chat channels connected and tells you when one goes quiet."
+  "wizardAbout": "Keeps its chat channels connected and tells you when one goes quiet.",
+  "quiet": "every bridged channel answers and is connected (or there is none)",
+  "would": "this round would do: {what}"
 }

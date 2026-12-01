@@ -17,7 +17,7 @@ const LIVE = { opus: "claude-fable-5-2", sonnet: "claude-sonnet-5-5", haiku: "cl
 /** 改之前的算法，原样抄下来对照：主模型按档；退路只给不对外说话的 opus 区，和 opus 档同一个模型就不带 */
 const before = (cfg: Config, s: RegionSpec): { model: string; fallback?: string } => {
   const model = cfg.models[s.tier];
-  const fb = s.tier === "opus" && s.outlet === "none" && cfg.models.sonnet && cfg.models.sonnet !== cfg.models.opus ? cfg.models.sonnet : undefined;
+  const fb = s.tier === "opus" && (s.outlet === "none" || s.outlet === "message") && cfg.models.sonnet && cfg.models.sonnet !== cfg.models.opus ? cfg.models.sonnet : undefined;
   return fb ? { model, fallback: fb } : { model };
 };
 const after = (cfg: Config, s: RegionSpec): { model: string; fallback?: string } => {

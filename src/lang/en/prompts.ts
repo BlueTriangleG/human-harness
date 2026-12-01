@@ -4,6 +4,7 @@
 import type { CheckCase, CheckEntry, CheckPage, NightGuide, WakeKind } from "../zh/prompts.ts";
 import type { StageRecord } from "../../sleep/record.ts";
 import type { Question, Layer } from "../../sleep/bank.ts";
+import type { ClaimHit } from "../../claim.ts";
 
 // ---------- page-turn compaction ----------
 // Kept as the reference writes them, because code reads them back out of what the model writes: the item prefix "- ",
@@ -350,6 +351,18 @@ export const replyNotAllSentElsewhere = (m: { who: string; channel: string; targ
     : `(Not all of your answer to ${m.who} just now went out: ${missParts(m)}. To make up for it, send with message (channel ${m.channel}, target ${m.target}); what you write at the end of this turn does not go to them. Do not resend what you are unsure about yet.)`;
 
 export const HANDOVER_CHECK = "This one has not gone out yet: it is something to hand over to {{owner}}, and several important entries in the notebook match it. Check it against them item by item, and as soon as you have, send this one once more unchanged (if it needs changing, change it and then send; a resend within ten minutes is not held again):";
+
+export const finalReplyHeld = (who: string, secs: number, said: string, notes: string): string =>
+  `What you wrote last this turn to ${who} has not gone out yet: something in it touches an important lesson in the notebook that has block words. Check it against the entries below, then give ${who} the changed version directly in the last words of this turn (if it checks out, write it once more as it was; this turn is not held again). If no new reply comes within ${secs} seconds, the original goes out as it was.\nThe words that did not go out:\n${said}\n${notes}`;
+
+export const claimNote = (h: ClaimHit, lessons: string): string =>
+  `You said ${h.words.map((w) => `"${w}"`).join(", ")}; this turn${h.who ? ` (since ${h.who}'s message)` : ""}${h.checks.length ? ` you only checked:\n${h.checks.map((c) => `- ${c}`).join("\n")}\nIs that enough? If not, check more or say you are unsure.` : " you did not check. Check, or say you are unsure."}${lessons && `\n${lessons}`}`;
+export const claimHeld = (h: ClaimHit, lessons: string): string => `This one has not gone out yet: ${claimNote(h, lessons)}\nTo send it as is, send it again unchanged within ten minutes.`;
+export const finalClaimHeld = (who: string, secs: number, said: string, note: string): string =>
+  `What you wrote last to ${who} has not gone out yet: ${note}\nAfter checking, write the changed version as the last reply (if it holds, write it again as is); with no new reply in ${secs}s the original goes out.\nOriginal:\n${said}`;
+
+export const heldBehind = (who: string): string =>
+  `This one has not gone out yet either: the one before it to ${who} is held and has not been sent again. Check that one and send it again first, then send this one once more unchanged, so they arrive in order.`;
 
 export function lookAgain(o: { topic: string; ask: string | null; askedBy: string | null; bar: string; aboutMin: number | null; ms: number; follow: boolean; stuckOn?: string | null; missing: string | null; record: string; notes?: string; chat?: string }): string {
   return [
@@ -724,3 +737,40 @@ export const EXAM_NUDGE = "You have not handed in exam_answers (or exam_grades, 
 
 export const BROWSER_OFF = "This config has no browser (browser.chrome is empty)";
 export const browserPortTaken = (port: number): string => `What is open on debugging port ${port} is not this role's browser (its user profile is not the one in the config); not connecting to it`;
+
+/** The evening reflection (src/reflect.ts): the pieces its waking text is put together from. A place the role cannot
+ *  write to (its module off) is left out by reflectText; defaultList is written once, when the role has no list */
+export const REFLECT = {
+  head: (minutes: number, end: string) => `It is time for your evening reflection: about ${minutes} minutes, ending at ${end}. Use it only to reflect; start no new work.`,
+  list: (file: string, n: number) => `The list is ${file}, ${n} items; I will call you for them one at a time. If an item no longer fits or something is missing, edit that file.`,
+  last: (page: string) => `This turn, first go through the next steps your last reflection left (${page}): for each one done, its evidence, which commit (its id) or which message (to whom, at what time); for each one not done, a sentence on why. Only that; then stop, and I will call you for item 1 of the list.`,
+  item: (k: number, n: number, topic: string) => `This turn, item ${k} of ${n}: ${topic}`,
+  how: (page: string) => `One item a turn, the one named, written into ${page}: the topic; a line "Ledger: line 3, 5" with the ledger's lines that bear on it, or "Ledger: nothing today" when none does, and do not stretch for one (something you remember that is not there, look it up in today's records first); what could be better; each next step on its own line starting "Next step:". When the item is written, stop; I will call you for the next one, and stop you when time is up.`,
+  ledgerHead: "Today's ledger (laid out by HH from the records, here only, once; for each item write \"Ledger: line …\"):",
+  ledgerNone: "Today's ledger: HH noted nothing. For each item write \"Ledger: nothing today\", or look up today's records first.",
+  // the ledger's lines HH lays out itself (a module's own lines come from its texts)
+  lineRecur: (row: string) => `Repeated, and not recalled at the time: ${row}`,
+  lineRecurMounted: (row: string) => `Repeated with the page right in front of you: ${row}`,
+  lineTask: (state: string, topic: string) => `Task (${({ done: "done", follow: "handed on to follow up", dropped: "dropped", paused: "paused" } as Record<string, string>)[state] ?? "still going"}): ${topic}`,
+  lineMore: (what: string, n: number) => `${what}: ${n} more`,
+  lineFocus: (fixed: number, extra: number) => `Focus: ${fixed} fixed stretches, ${extra} more scheduled`,
+  lineTalked: (who: string, heard: number, sent: number) => `Talked with ${who}: ${heard} in, ${sent} out`,
+  lineTalkedOthers: (n: number) => `Talked with ${n} not on your list (groups included)`,
+  lineSaid: (words: string, who: string, at: string) => `You said: "${words}" (to ${who}, ${at})`,
+  whatTasks: "Tasks",
+  whatRecurs: "Repeated",
+  whatSaids: "Things like that you said",
+  someone: "someone not on your list",
+  land: (outputs: string[]) => `Every item ends in "what could be better, and the next concrete change".${outputs.length ? ` ${outputs.join("; ")}.` : ""}`,
+  outputs: { notebook: "Lessons go in the notebook", bugs: "changes to the system go in the bug book (memory/bugs.md)", goals: "goal changes go through goals" },
+  next: (k: number, n: number, topic: string, end: string, page: string) => `Still your reflection time (until ${end}). This turn, item ${k} of ${n}: ${topic}. Into ${page}, first the line "Ledger: line …" (the ledger at the start; "Ledger: nothing today" when none bears on it), then the rest; when it is written, stop.`,
+  defaultList: [
+    "# The evening reflection's list: one item a line, \"- topic: a sentence on it\". To add, drop or change one, edit this file.",
+    "- Goals: closer to the short- and long-term goals or further away, and what comes first tomorrow",
+    "- How the work went: which step was slow, roundabout or done twice, and what to do differently",
+    "- Repeated mistakes and corrections: why a page you had in front of you was not followed, and what to do instead",
+    "- The system and tools: what was awkward, and what should be fixed",
+    "- People: who is waiting to hear from you, and what could have been said better",
+    "",
+  ].join("\n"),
+};

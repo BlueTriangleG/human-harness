@@ -7,10 +7,10 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import type { Config } from "./config.ts";
-import { DEFAULT_MORNING, kernelEnv, roleNames } from "./config.ts";
+import { DEFAULT_MORNING, kernelEnv, roleNames, speechCfg } from "./config.ts";
 import type { Db } from "./store/db.ts";
 import { all, kvGet, kvSet } from "./store/db.ts";
-import { approvedFrom, changeText, storeMissingIdentity } from "./persona/registry.ts";
+import { approvedFrom, changeText, ownersOf, storeMissingIdentity } from "./persona/registry.ts";
 import { TaskBook, parseDuration } from "./basal/tasks.ts";
 import type { Pri, TaskRow } from "./basal/tasks.ts";
 import { decideDispatch, chatActivity, helperSessionsDir } from "./basal/dispatch.ts";
@@ -18,7 +18,7 @@ import { drainSpool, spoolDirOf } from "./relaySpool.ts";
 import { afterBackgroundTurn, helperNameFromAct, helperStoppedFromAct, askedPerson, overTime, touchedOf, attachHelperTo, ghostHelpers, HELPER_ASK_AFTER_MS } from "./basal/lifecycle.ts";
 import { parallelLines, withoutVolatile } from "./basal/situationLines.ts";
 import { readEvents, summarize, waitingIds } from "./repair/log.ts";
-import type { Entry, SeqGap } from "./memory/central.ts";
+import type { Entry, Labeler, SeqGap } from "./memory/central.ts";
 import { CentralMemory, renderMemory, sentBody, sentTo, unsentMark, visibleTo } from "./memory/central.ts";
 import { resolveAnchors } from "./memory/anchors.ts";
 import { estimateTokens } from "./memory/tokens.ts";
@@ -29,6 +29,7 @@ import { buildPrefix, runtimeFactsOf } from "./persona/persona.ts";
 import type { Persona } from "./persona/persona.ts";
 import { People, replyTarget, relationOf, relationTag, personOfTarget, targetKey } from "./persona/people.ts";
 import type { AliasKey, Person } from "./persona/people.ts";
+import { findClaim, ResendGate, type ClaimHit } from "./claim.ts";
 import { Claims } from "./basal/claims.ts";
 import { Thalamus, Schedule, scriptNames, mentionsScript } from "./thalamus/router.ts";
 import type { ScheduleItem } from "./thalamus/router.ts";
@@ -47,10 +48,12 @@ import type { SenseEvent } from "./gate/types.ts";
 import type { Inbound } from "./thalamus/router.ts";
 import { decide } from "./brainstem/state.ts";
 import type { Alertness, SleepKind } from "./brainstem/state.ts";
-import { focusSlotAt, localTime, parseHM, nightSleepDue, inNight, nightOf, hhmm } from "./brainstem/clock.ts";
+import { dayStart, focusSlotAt, localTime, parseHM, nightSleepDue, inNight, nightOf, hhmm } from "./brainstem/clock.ts";
 import { regionSpecs, modelFor, modelOf, fallbackFor, type RegionSpec, type Role } from "./regions/specs.ts";
 import { addSpend, providerEnv, providerOf, turnUsd, weekSpend, type Spend } from "./providers.ts";
-import { localDay } from "./learning/score.ts";
+import { localDay, recurToday } from "./learning/score.ts";
+import { countCites, countNextSteps, dayPage, ensureTopics, lastPage, readTool, readTopics, reflectNext, reflectOf, reflectText, reflectWindow, rotateTopics } from "./reflect.ts";
+import { claimSentences } from "./claim.ts";
 import { Region, SessionOpenError } from "./regions/region.ts";
 import { PromptFolds } from "./memory/folds.ts";
 import type { KernelDriver, KernelEvent, ToolDef, AskResult, TurnTotal } from "./kernel/types.ts";
@@ -67,6 +70,7 @@ import type { InboundMessage, Send } from "./channels/types.ts";
 import { WordList, wordHits } from "./tools/wordlist.ts";
 import type { ListedWord } from "./tools/wordlist.ts";
 import { recallCentral } from "./memory/recall.ts";
+import type { RecallOpts } from "./memory/recall.ts";
 import type { GatewayCaller } from "./gateway/client.ts";
 import type { Chrome } from "./browser/chrome.ts";
 import type { Situation, HumanContext, Said } from "./memory/situation.ts";
@@ -108,6 +112,14 @@ import type { NightBrain, NightHosts, NightPlan } from "./sleep/host.ts";
 import { B, N, dateLocale, fromEveryPack } from "./lang/index.ts";
 import type { Modules } from "./modules/load.ts";
 import { LAYOUT } from "./persona/layout.ts";
+import { SpeechLine, speechDriver, readKey } from "./speech/line.ts";
+import type { Who } from "./speech/line.ts";
+import { FAST_REASONS, assembleFast, briefFor, briefSource, isRecipe, readPersona, readStanding, writeBrief, writeLastBrief, writeStanding } from "./speech/phone.ts";
+import type { Recipe } from "./speech/phone.ts";
+import { defaultClient } from "./kernel/fast.ts";
+import type { FastClient } from "./kernel/fast.ts";
+import { kvLedger } from "./speech/ledger.ts";
+import { makeRunnerLine, parseCard, runnerDry } from "./speech/runner.ts";
 
 export interface BrainDeps {
   cfg: Config;
@@ -117,6 +129,10 @@ export interface BrainDeps {
   /** 重新读人格和记忆文件（夜里整理会改它们）：翻页、睡醒换前缀时调；读失败就用旧的 */
   reloadPersona?: () => Persona;
   log: Logger;
+  /** the phone line's kernel (#0099; tests hand in a fake); unset with speech.enabled: the Messages API */
+  speechDriver?: KernelDriver;
+  /** the client that writes a call's brief (#0152; tests hand in a fake); unset: the official SDK with speech.keyFile */
+  briefClient?: () => FastClient;
   run?: Runner;
   now?: () => number;
   /** 延时执行（测试里换成手动时钟）；返回取消的更好（夜里引擎用它取消看门狗、各段的时限），不返回也行 */
@@ -181,14 +197,18 @@ const UNSENT_HINT_GAP_MS = 3_600_000;       // 「那段话没发给任何人」
 const LONG_TURN_MS = 5 * 60_000;            // 前台一轮做了这么久还没完：提醒她交给一边做，好回消息
 const WORK_LOOKBACK_MS = 15 * 60_000;        // 「刚碰过的」往回看多久
 const HANDOVER_BURST_MS = 3 * 60_000;        // 连着贴稿子：这么久里发给主人的字加起来算
+const FINAL_HOLD_MS = 90_000;               // 发给主人的最终回复碰上拦词被拦下（#0095）：最多等她改这么久，过了原话照发
 const WORD_HOLD_MS = 10 * 60_000;            // 词表拦下的那句：这么久里原样再发照发（#0015）
+const SEND_CHECK_WAIT_MS = 30_000;           // 发给同一个人：后一条最多等前一条的检查这么久，过了就自己判（前一条卡住不连累后面的，#0089）
 const ALIAS_ERRORS_MAX = 20;                 // 查库里名字出错：最多记这么多种不同的错（每种一次 warn）
 const BLOCK_MAX_CHARS = 20_000;
 /** wakeMain 的选项（各项见 wakeMain 的说明） */
 /** A conversation's key: channel and target */
 const convKey = (r: Inbound["replyTo"]): string => (r ? `${r.channel}:${r.target}` : "");
 
-type WakeOpts = { human?: boolean; urgent?: string; replyTo?: Inbound["replyTo"]; record?: () => void; humanCtx?: HumanContext; cue?: string; noInterject?: boolean; leisure?: boolean; conv?: string; who?: string; rerun?: () => void; gate?: boolean; cause?: WakeCause; resumed?: boolean; shownText?: string; shownUnsentText?: string; recordedSeq?: number; lastUnsent?: boolean; pendingId?: string };
+type WakeOpts = { speakerItems?: Delivery[]; human?: boolean; urgent?: string; replyTo?: Inbound["replyTo"]; record?: () => void; humanCtx?: HumanContext; cue?: string; noInterject?: boolean; leisure?: boolean; conv?: string; who?: string; rerun?: () => void; gate?: boolean; cause?: WakeCause; resumed?: boolean; shownText?: string; shownUnsentText?: string; recordedSeq?: number; lastUnsent?: boolean; pendingId?: string; onWoken?: (id: string, merged: boolean) => void };
+const SPEAKER_CARDS = 3;                  // 一次叫醒最多附几个群里 @ 她的人的卡
+const SPEAKER_CARD_CHARS = 1500;          // 每张卡最多多少字
 const HOLD_MAX_MS = 20_000;                // 真人的消息最多等主线这一轮多久，超过就打断
 const PARALLEL_EVERY_MS = 30 * 60_000;     // 「同时在做」没变时隔多久再给一次（和负载、目标一样）
 const COMPACT_ITEM_CHARS = 8_000;
@@ -225,7 +245,7 @@ export function topicWords(topic: string): Set<string> {
 
 const LOOKING_KEY = "looking";             // 正在回头看的事（重启后接着看）
 /** 是什么叫醒了主线（main wake 日志里的 cause；hh numbers 按它分类） */
-export type WakeCause = "human" | "message" | "gate" | "senses" | "helper" | "reminder" | "focus" | "task" | "wander" | "side" | "insight" | "subconscious" | "wake-up" | "manual" | "other";
+export type WakeCause = "human" | "message" | "gate" | "senses" | "helper" | "reminder" | "focus" | "task" | "wander" | "side" | "insight" | "subconscious" | "wake-up" | "manual" | "speech" | "other";
 const RELAY_SEEN_KEY = "relaySeen";       // 最近交进来的消息（渠道:编号，留最近 500 条）：relay-spool 补交、重复投递时去重
 const RELAY_SEEN_MAX = 500;
 const HELPERS_KEY = "helpersBusy";         // 还在跑的帮手：{名字: 派出去的时间}（重启也记得，没交回的事不算做完）
@@ -266,15 +286,50 @@ const NIGHT_MAX_DAYS = 3;                 // 一夜最多补整理几天（积�
 const REGISTRY_APPROVED_KEY = "registry_approved";   // 主人批过的权限字段底子
 const REGISTRY_CHANGES_KEY = "registry_changes";     // 名单/工具变动记录 [{ts,line}]
 const REGISTRY_CAPPED_KEY = "registry_capped";       // 上次装名单时被裁的 key.field（只报新出现的）
+const REFLECT_KEY = "lastReflect";       // the night (nightOf) whose evening reflection was started or skipped: once a night
+const REFLECT_FROM_KEY = "reflectFrom";  // the item a reflection stopped at when its time ran out: the next night starts there
+const FOCUS_DAY_KEY = "focusDay";        // {day, n}: the stretches of scheduled focus started that day (the reflection's ledger)
 const WORK_KEY = "workBlock";             // 正在进行的专注（上班）：{until, why}；重启也接得上
 const QUOTA_KEY = "quota";                // 额度最近一次读数和档位（重启后不重复提醒）
 const SPEND_KEY = "spend";                // what the regions on other providers spent, by provider and day (src/providers.ts)
+/** A runner's task card armed for the call about to be dialled is good for this long (as long as the phone takes an outbound call, src/voice/twilio.ts) */
+const RUNNER_ARM_MS = 2 * 60_000;
+const SPEECH_SPEND_KEY = "speechSpend";   // what the phone line spent and how long it talked, by day (src/speech/ledger.ts, #0099)
 const QUOTA_POLL_MS = 10 * 60_000;
+
+/** the API turned down the Claude login itself (not the model, not a limit) */
+const LOGIN_ERROR = /^(authentication_failed|oauth_org_not_allowed|account_on_hold|verification_required|cloud_credential_error)$/;
+/**
+ * What else a main turn can keep failing on that does not mend by itself: a model name the API does not know, a request
+ * it calls invalid, the account's billing, an error it does not name. A limit (rate_limit) and an overloaded model
+ * (overloaded, server_error) have their own ways and are not these. Three running, on the same code: an invalid request
+ * can come of one turn's own content (an image too big, a tool's result) that the next turn does not carry; three in a row
+ * is not that. The login's are two running: a login does not mend itself between turns.
+ */
+const STUCK_ERROR = /^(invalid_request|billing_error|unknown)$/;
+const stuckKind = (error: string | undefined): "login" | "error" | null => {
+  const code = (error ?? "").replace(/^api_error:/, "");
+  return LOGIN_ERROR.test(code) ? "login" : STUCK_ERROR.test(code) ? "error" : null;
+};
+const STUCK_RUN = { login: 2, error: 3 } as const;
+/** main's turns failing one way in a row: which, since when, how many, what they were answering (kept if she is stuck), whether a plain call is trying */
+type StuckRun = { kind: "login" | "error"; code: string; first: number; n: number; again: Array<() => void>; trying?: true };
+/** she is stuck (kv loginLost): on what, since when, how many main turns failed, whether the owner was told, how many wakes are kept and how many a restart lost; page: on what her turns carry (a plain call goes through), after a fresh session did not help */
+type Stuck = { kind: "login" | "error"; since: number; turns: number; code: string; told: boolean; held: number; gone: number; page?: true };
+const STUCK_KEY = "loginLost";       // stuck: { kind, code, since, turns, told, held, gone }, kept across restarts (named when only the login's was; one stored then has no kind: the login's)
+const STUCK_TOLD_KEY = "stuckTold";  // the last error not the login's the owner was told of: { code, at } (one that comes and goes is told once in six hours)
+const STUCK_PROBE_MS = 5 * 60_000;   // while she is stuck, how often a one-off call tries
+const STUCK_PAGE_TRY_MS = 30 * 60_000;   // stuck on what her turns carry (a plain call goes through): how often one kept wake is tried as her own turn
+/** what wakes her again by itself: let go while she is stuck (the rest is kept for when she can think again) */
+const STUCK_LET_GO = new Set<WakeCause>(["focus", "task", "wander", "senses", "subconscious", "insight"]);
+export const loginError = (error: string | undefined): boolean => LOGIN_ERROR.test((error ?? "").replace(/^api_error:/, ""));
+/** 电话通着时先不叫主线的（#0099 第 11 步，主人 11-23 21:24）：专注续跑、任务续跑、放空。挂了以后补叫一次；人发消息、提醒、帮手照常 */
+const CALL_HOLDS = new Set<WakeCause>(["focus", "task", "wander"]);
 
 /** What someone at this computer is told when the turn answering them failed: why and what to do (error: the kernel's, api_error:<code>) */
 export function turnFailedText(error: string | undefined): string {
   const why = (error ?? "").replace(/^api_error:/, "") || "unknown";
-  if (/^(authentication_failed|oauth_org_not_allowed|account_on_hold|verification_required|cloud_credential_error)$/.test(why)) return B.brain.turnFailedLogin(why);
+  if (LOGIN_ERROR.test(why)) return B.brain.turnFailedLogin(why);
   if (why === "rate_limit" || why === "billing_error") return B.brain.turnFailedLimit(why);
   if (why === "overloaded" || why === "server_error") return B.brain.turnFailedBusy(why);
   return B.brain.turnFailedOther(why);
@@ -333,6 +388,14 @@ export interface BrainStatus {
   turning: boolean;
   /** 前台闲着：没在回话、没在准备叫醒、没压着消息（部署后的重启只在这时候） */
   frontIdle: boolean;
+  /** 两轮之间：跟 frontIdle 一样，只是压着的若都记在 pending 里（重启后 resumePendingHuman 接着送）也算（#0102）；以前的 hhd 没有 */
+  frontBetween?: boolean;
+  /** the Claude login the kernel thinks with: failing once two main turns running failed on it, since the first of them
+   *  (ms), how many main turns failed, how many wakes are kept for when it is back, whether the owner was told; absent from
+   *  an hhd from before it, which a reader takes for not failing */
+  claudeAuth?: { failing: boolean; since?: number; turns?: number; held?: number; told?: boolean };
+  /** main's turns keep failing on the login or on one error that does not mend by itself (STUCK_ERROR): which, since when, how many, kept, told */
+  thinking?: { failing: boolean; kind?: "login" | "error"; code?: string; since?: number; turns?: number; held?: number; told?: boolean; page?: boolean };
   /** 夜里睡过、还没到早上：夜里放空（消息照常回，不主动做事） */
   nightRest: boolean;
   regions: Array<{ id: string; open: boolean; busy: boolean; contextTokens: number; generation: number; sessionId: string | null }>;
@@ -431,6 +494,10 @@ export class Brain {
   private readonly plugins: string[];
   private readonly gateway: GatewayCaller | undefined;
   private readonly send: Send;
+  /** the phone line (#0099): only with speech.enabled */
+  private readonly speech: SpeechLine | null;
+  private readonly speechDriver: KernelDriver | undefined;
+  private readonly briefClient: (() => FastClient) | undefined;
   readonly browser: Chrome | undefined;
   private readonly bubbleGapMs: () => number;
   private readonly bubbleWait: (ms: number) => Promise<void>;
@@ -450,16 +517,21 @@ export class Brain {
   /** 正在为主线准备情境（几毫秒到几秒）：这期间算主线忙，别的事先排队 */
   private mainPreparing = 0;
   private outbox: Promise<void> = Promise.resolve();
+  /** outbox 里还没发完的几段（发完了才算两轮之间，#0102） */
+  private sending = 0;
+  /** 部署等重启等久了：到这一刻以前，记在 pending 里的叫醒先压着不开新的一轮（holdForRestart） */
+  private drainUntil = 0;
   /** 最终回复正在一条条发、还没发出去的那几条（按目标的 targetKey）：「最近说过的话」里带上、标「正在发」（#0051） */
   private inflight = new Map<string, Said[]>();
   /** 主线正在说的这一轮之外、等着的事（别的人的消息、自己心里的事）；这一轮完了按顺序处理 */
   /** run 返回 false = 这次什么也没交给说话的那头（比如急事到时候再看，发现它都看过了）；不返回（void）算交了 */
-  private readonly heldForMain: Array<{ human: boolean; conv: string; run: () => boolean | void }> = [];
+  /** kept：记在 pending 里（真人的消息、她的提醒），重启了也接着送 */
+  private readonly heldForMain: Array<{ human: boolean; conv: string; kept?: boolean; run: () => boolean | void }> = [];
   /**
    * 她这一轮还在忙时同一个人又来的话（按会话；每人一份，后来的接在后面）：已经记下了，叫醒压在 heldForMain 里等这一轮结束。
    * seqs：这几条的记录编号；text / opts：最后一条的叫醒（叫醒时 <记忆> 一次带上没给她看过的全部）
    */
-  private readonly mergedHeld = new Map<string, { seqs: number[]; pendingIds: string[]; lastUnsent?: boolean; text: string; opts: WakeOpts; held: { human: boolean; conv: string; run: () => boolean | void } }>();
+  private readonly mergedHeld = new Map<string, { seqs: number[]; pendingIds: string[]; lastUnsent?: boolean; text: string; opts: WakeOpts; held: { human: boolean; conv: string; kept?: boolean; run: () => boolean | void } }>();
   /** 这一轮送进去的、闸门交来的有人找她（gateConvKey）：同一个人再来的并进这一轮；她在回人，别的消息等久了也不打断这一轮 */
   private readonly mainGateConvs = new Set<string>();
   /** 主线这一轮写的话（和它在中央记忆的编号），还不知道是不是最后的回复（后面又调了工具就是中途的自言自语，不发） */
@@ -497,14 +569,35 @@ export class Brain {
   private mainLongNudged = false;         // 这一轮做太久的提醒给过没有
   private unsentReply = false;            // 有一轮最后写的话没人收，之后自己醒的那一轮告诉她
   private unsentHintAt = -Infinity;       // 上次告诉她的时刻
+  private droppedBody = 0;                // 回人的那一轮正文带了不发的标记整段没发：正文多少字，下一轮告诉她一次（#0068；不落盘）
   /** 前台这一轮在忙时来消息、在等她回的人（并进这一轮的、压着的）：下一次工具调用后提醒一次 */
   private mainWaiting: Array<{ conv: string; who: string; nudged: boolean }> = [];           // 主线上一轮因为 API 报错失败（被拦、额度没了）：专注隔一分钟再叫，不每秒去撞
-  private work: { until: number; why: string } | null = null;   // 排出来的专注（她自己或主人）
+  // a turn the reflection woke, under way: its tool calls and those that looked something up; null otherwise (a turn woken
+  // by a person, the senses or a helper during the reflection is not an item and does not move it on)
+  private reflectTurn: { tools: number; reads: number } | null = null;
+  private readonly reflectWoken = (): void => { this.reflectTurn = { tools: 0, reads: 0 }; };
+  private work: { until: number; why: string; reflect?: { day: string; page: string; since: number; topics: string[]; k: number } } | null = null;   // 排出来的专注（她自己或主人）
   private lastFocusSlotKey: string | null = null;
   private lastWander = 0;
   private lastQuotaPoll = 0;
   /** the last quota poll said this login has no plan limits (pollQuota) */
   private noPlan = false;
+  /** the Claude login the kernel thinks with stopped working (two main turns running failed on it): since the first, how
+   *  many, the API's code, whether the owner was told, how many wakes were kept in this process and how many earlier ones a
+   *  restart lost (the kept ones live in this process only); kept across restarts (STUCK_KEY) */
+  private stuck: Stuck | null = null;
+  /** the error HH moved her to a fresh session over (freshSession): the same again is being stuck; cleared by a turn that goes through */
+  private freshFor: string | null = null;
+  /** a kept wake let through as her own turn while she is stuck on what she carries (checkLogin) */
+  private stuckTrying = false;
+  /** main turns failing on the login, fewer than two so far: the first one's time, how many, the messages they were answering */
+  private stuckFails: StuckRun | null = null;
+  /** what came for her while the login was lost: woken as it would have been, once it works again */
+  private stuckHeld: Array<() => void> = [];
+  /** for her first wake after the login came back: how long it was gone, how much was kept */
+  private backNote = "";
+  /** the night whose sleep (or nap) was put off for a lost login (said once a night) */
+  private nightPutOff: string | null = null;
 
   constructor(deps: BrainDeps) {
     this.folds = new PromptFolds(deps.cfg.memory?.promptFolds ?? [], deps.cfg.schedule.timezone);
@@ -524,7 +617,15 @@ export class Brain {
     this.registryFile = deps.registryFile;
     this.plugins = deps.plugins ?? [];
     this.gateway = deps.gateway;
-    this.send = deps.send;
+    // voice is the phone line, not a channel: in the call it waits to be said, after it goes to WhatsApp (#0099)
+    this.send = (m) => {
+      const rl = m.channel === "voice" ? this.runner?.line : undefined;
+      if (rl?.inCall) { const h = rl.hint(m.text); return Promise.resolve({ ok: h.ok, out: h.ok ? B.speech.inCall : h.why ?? "" }); }   // #0136: a runner's call is on: it is for it, and never the owner's WhatsApp
+      return m.channel === "voice" && this.speech ? (this.speech.deliver(m.text) ? Promise.resolve({ ok: true, out: B.speech.inCall }) : this.ownerWhatsApp(m.text, deps.send)) : deps.send(m);
+    };
+    this.speech = speechCfg(deps.cfg).enabled ? this.makeSpeech() : null;
+    this.speechDriver = this.speech ? deps.speechDriver ?? speechDriver(() => speechCfg(this.cfg)) : undefined;
+    this.briefClient = this.speech ? deps.briefClient ?? (() => defaultClient(() => readKey(speechCfg(this.cfg).keyFile))) : undefined;
     this.browser = deps.browser;
     this.bubbleGapMs = deps.bubbleGapMs ?? (() => 700 + Math.random() * 900);   // 像人打字一样隔一下
     this.bubbleWait = deps.bubbleWait ?? sleep;
@@ -751,6 +852,13 @@ export class Brain {
     if (openGap && openGap.upTo === undefined) this.closeNightGap(openGap.after, false);
     this.rebuildPrefix();
     try { this.work = JSON.parse(kvGet(this.db, WORK_KEY) ?? "null") as typeof this.work; } catch { this.work = null; }
+    try { this.stuck = JSON.parse(kvGet(this.db, STUCK_KEY) ?? "null") as typeof this.stuck; } catch { this.stuck = null; }
+    if (this.stuck) {
+      // what the process before kept went with it (a message someone sent is handed over again as a pending one, and kept anew)
+      this.stuck = { ...this.stuck, kind: this.stuck.kind ?? "login", gone: (this.stuck.gone ?? 0) + (this.stuck.held ?? 0), held: 0 };
+      this.saveStuck();
+      this.probeLater();
+    }
     try {
       const busy = JSON.parse(kvGet(this.db, HELPERS_KEY) ?? "{}") as Record<string, number>;
       // --help 这种根本不是帮手的名字启动时就丢，不然状态栏一直挂着（#0057 后续）；挂得久的不丢，状态栏里问她（freshParallel）
@@ -771,7 +879,7 @@ export class Brain {
     this.lastActivity = this.now();
     this.lastWander = this.now();
     const specs = regionSpecs(this.cfg);
-    const labeler = (src: string, e?: Entry) => this.labelOf(src, e);
+    const labeler = this.labeler();
     // 学习这一块夜里给海马的：工作单、把关（没接学习就不给，两个工具自己回笔记本没开）
     const learnNight = this.learnNight();
     // 两档配成同一个模型：side、deep、海马这回没有退路（被拒那一轮直接失败），启动时记一笔
@@ -779,7 +887,7 @@ export class Brain {
     const unused = Object.keys(this.cfg.models.byRole ?? {}).filter((r) => !specs.some((x) => x.role === r));
     if (unused.length) this.log.warn("regions: models.byRole names roles with no region", { roles: unused });
     // 按角色指定了模型以后，几个不对外说话的脑区可能有的带退路、有的不带：没带的都列出来
-    const noFallback = specs.filter((x) => x.tier === "opus" && x.outlet === "none" && !this.fallbackOf(x));
+    const noFallback = specs.filter((x) => x.tier === "opus" && (x.outlet === "none" || x.outlet === "message") && !this.fallbackOf(x));
     if (noFallback.length) this.log.info("regions: no fallback model", { regions: noFallback.map((x) => x.id), model: this.modelOf(noFallback[0]!), sonnet: this.cfg.models.sonnet });
     // 每个脑区实际用的模型（和退路）记一行：改了 models / byRole、或者看守把代码退回去以后，一眼看得出主线到底在用哪个（11-14 CEO）
     this.log.info("regions: models", Object.fromEntries(specs.map((x) => { const fb = this.fallbackOf(x); return [x.id, fb ? `${this.modelOf(x)} → ${fb}` : this.modelOf(x)]; })));
@@ -789,7 +897,7 @@ export class Brain {
       const fallbackModel = this.fallbackOf(spec);
       const provider = providerOf(this.cfg, spec.role);
       const region: Region = new Region(spec, {
-        driver: this.driver,
+        driver: spec.role === "speech" && this.speechDriver ? this.speechDriver : this.driver,
         central: this.central,
         labeler,
         render: { maxItemChars: this.cfg.limits.maxItemChars, timezone: this.cfg.schedule.timezone, syncThinkChars: this.cfg.limits.syncThinkChars ?? 0, folds: this.folds },
@@ -805,12 +913,14 @@ export class Brain {
         plugins: this.plugins,
         tools: this.regionTools(spec, learnNight),
         prefix: () => this.prefix,
-        tailTokens: this.cfg.limits.rotationTailTokens,
+        tailTokens: spec.role === "speech" ? speechCfg(this.cfg).tailTokens : this.cfg.limits.rotationTailTokens,
         // 海马在白天这一页里的记录只有翻页压缩的稿和压出来的那段（已在前缀里）、或者没整理完的夜里那一觉：不重放给主线
         pageSoFar: () => this.central.page(this.epoch.id).filter((e) => e.src !== "hippocampus"),
         sleptThrough: () => this.sleptThrough(),
         ...(spec.role === "main" ? { opened: (prefix: string, text: string) => this.keepOpening(prefix, text) } : {}),
         ...(this.cfg.limits.restartPageTokens !== undefined ? { restartPageTokens: this.cfg.limits.restartPageTokens } : {}),
+        ...(spec.introFromMain ? { introFrom: () => { const m = this.regions.get("main"); return m?.open ? m.openedFrom : null; } } : {}),
+        ...(spec.role === "speech" ? { spokenCount: () => this.speech?.spokenCount() ?? 0 } : {}),
         now: this.now,
         onEvent: (r, ev) => this.onRegionEvent(r, ev),
         ...(spec.role === "main" ? { afterToolNote: () => [this.mainNudge(), this.unreadNudge(spec.id), this.midwork(spec.id), this.takeRecognized(spec.id)].filter(Boolean).join("\n") || undefined }
@@ -858,9 +968,9 @@ export class Brain {
   }
 
   /** A region's tools: HH's own for its names, the event-memory ones, and the modules' for its role (lent the region's notes) */
-  private regionTools(spec: RegionSpec, learnNight: LearnNight | undefined): ToolDef[] {
+  private regionTools(spec: RegionSpec, learnNight: LearnNight | undefined, reasons?: readonly string[], noHandOff = false): ToolDef[] {
     const tc = this.toolContext(spec.id);
-    const own = [...buildTools(tc, spec.tools), ...memTools(this.mem, spec.id, spec.tools, learnNight)];
+    const own = [...buildTools(tc, spec.tools), ...memTools(this.mem, spec.id, spec.tools, learnNight), ...(spec.role === "speech" && this.speech ? this.speech.tools({ ...(reasons ? { reasons } : {}), ...(noHandOff ? { noHandOff } : {}) }) : [])];
     return this.modules ? this.modules.withTools(own, spec.role, tc.recallNotes ? { notes: tc.recallNotes } : {}) : own;
   }
 
@@ -1001,8 +1111,11 @@ export class Brain {
       currentChat: () => { const to = regionId === "main" ? this.mainTarget() : undefined; return to ? { ...to } : null; },
       lastHeardFrom: (channel, target) => this.central.lastHeardFrom(channel, target),
       nameOf: (target) => personOfTarget(this.currentPeople(), target)?.name ?? null,
-      beforeSend: async (target, text, media) => this.wordCheck(regionId, target, text) ?? this.handoverCheck(regionId, target, text, media),
+      beforeSend: (target, text, media) => this.checkInOrder(regionId, target, text, media),
       recordSend: (to, text, resolved) => {
+        // 拦下最终回复以后她用 message 发给了他：记下是第几轮发的，不取消拦着的那段（叫醒的那一轮结束时再看，#0095）
+        const held = regionId === "main" ? this.finalHeld.get(targetKey(to)) : undefined;
+        if (held) held.messagedTurn = this.mainTurnNo + 1;
         const person = personOfTarget(this.currentPeople(), to);
         const name = person?.name ?? to;
         // 她写的是群名之类、网关认出的会话号不一样：也记下（「最近说过的」按会话号问也找得到）
@@ -1015,7 +1128,7 @@ export class Brain {
       } : {}),
       // a module's script and the role's channels are there whether or not learning is on (a role with no channel gets no message tool)
       moduleRun: (module, script, args, o) => this.modules?.run(module, script, args, o) ?? null,
-      channels: Object.keys(this.cfg.channels),
+      channels: [...Object.keys(this.cfg.channels), ...(this.speech ? ["voice"] : [])],
       ...(this.learning ? {
         recallNotes: (topic: string, binding: "goals") => this.notesFor(topic, binding, regionId, this.tasks.doing(regionId)[0]?.id),
       } : {}),
@@ -1040,11 +1153,7 @@ export class Brain {
           people: () => this.currentPeople(),
         },
       } : {}),
-      recallLocal: (args) => recallCentral(this.db, args, {
-        timezone: this.cfg.schedule.timezone,
-        labels: (src) => this.labelOf(src) || B.common.self,
-        folds: this.folds,
-      }),
+      recallLocal: (args) => recallCentral(this.db, args, this.recallOpts()),
     };
   }
 
@@ -1058,6 +1167,28 @@ export class Brain {
   // ---------- 认出东西 ----------
   /** 每个脑区这个前缀里提过的事（换前缀清空） */
   private readonly recognizedGiven = new Map<string, Set<string>>();
+
+  /** 群里 @ 她的人的卡（公开那一面）：已经附给这个主会话的 / 正要附、叫醒还没送到的（换会话清空前者） */
+  private readonly speakerShown = new Set<string>();
+  private readonly speakerFlight = new Set<string>();
+  /**
+   * 闸门送来的、群里 @ 她的人（感官只给显示名）：库里认得出、不是主人、出卡的，取他的卡；同一个会话里每个人只附一次，
+   * 叫醒真送到才算附过（压着重跑、抛错都不丢）：seen 记附过，release 放回去。最多 SPEAKER_CARDS 张、每张最多 SPEAKER_CARD_CHARS 个字
+   */
+  private takeSpeakerCards(items: Delivery[] | undefined): { text: string; seen: () => void; release: () => void } {
+    const found: Array<{ id: string; text: string }> = [];
+    for (const n of new Set((items ?? []).filter((d) => d.priority && d.ev.isGroup === true && d.ev.mentionsMe === true && d.ev.sender).map((d) => d.ev.sender!))) {
+      if (found.length >= SPEAKER_CARDS) break;
+      let c: ReturnType<EventMemory["cardOfName"]> = null;
+      try { c = this.mem?.cardOfName(n) ?? null; } catch (e) { this.log.warn("speaker card lookup failed", { error: String(e).slice(0, 200) }); }
+      this.log.info("speaker card", { name: n, ...(c ? { entity: c.entity.id } : { found: false }) });
+      if (!c || this.speakerShown.has(c.entity.id) || this.speakerFlight.has(c.entity.id)) continue;
+      const card = M.situation.card(c.entity.name, M.situation.cardPublicOnly, c.path, c.sections);
+      found.push({ id: c.entity.id, text: `${M.situation.speakerByName(n)}\n${card.length > SPEAKER_CARD_CHARS ? card.slice(0, SPEAKER_CARD_CHARS) + "…" : card}` });
+    }
+    for (const x of found) this.speakerFlight.add(x.id);
+    return { text: found.map((x) => x.text).join("\n"), seen: () => found.forEach((x) => { this.speakerFlight.delete(x.id); this.speakerShown.add(x.id); }), release: () => found.forEach((x) => this.speakerFlight.delete(x.id)) };
+  }
   /** 每个脑区认出来、还没附上的（下一次工具调用后或下一次叫醒时附），带认出来的时刻 */
   private readonly recognizedPending = new Map<string, Map<string, { r: Recognized; at: number }>>();
 
@@ -1170,12 +1301,34 @@ export class Brain {
    * 不按大脑的哪一部分标；下意识这些才标出来。
    */
   labelOf(src: string, e?: Entry): string {
+    if (src === "runner") return B.speech.runner.label;   // #0136: the call a runner made, not her own
     const r = this.regions.get(src);
     if (r?.spec.role === "side") {
       const t = e ? this.tasks.atTime(src, e.ts) : this.tasks.doing(src)[0];
       return t ? B.brain.sideTaskLabel(labelTopic(t.topic)) : "";
     }
     return r?.spec.label ?? src;
+  }
+
+  /**
+   * 渲染记忆用的标签：labelOf，加上电话那一路说的话怎么记（#0099 第 4 步，岚 11-21）：电话开着时 speech 区的「说」
+   * 跟主线发出去的消息一样记成「记下：（电话里跟 X 说）原文」，按来源认，11-21 以来已经记下的也这样出来
+   */
+  labeler(): Labeler {
+    const l: Labeler = (src, e) => this.labelOf(src, e);
+    l.sayVia = (e) => this.phoneSayVia(e.src, e.meta ?? {});
+    return l;
+  }
+
+  /** speech 区的「说」是电话里跟谁说的：测试电话（meta.test）跟「测试」，别的跟主人；电话关着、别的脑区：null */
+  phoneSayVia(src: string, meta: Record<string, unknown>): string | null {
+    if (src !== "speech" || !speechCfg(this.cfg).enabled) return null;
+    return B.speech.phoneSaid(meta.test === true ? B.speech.testCaller : this.cfg.names.owner);
+  }
+
+  /** recall（工具和夜里整理那一条）怎么写记录：标签、渠道、折叠，跟渲染记忆同一套 */
+  recallOpts(): RecallOpts {
+    return { timezone: this.cfg.schedule.timezone, labels: (src) => this.labelOf(src) || B.common.self, sayVia: (src, meta) => this.phoneSayVia(src, meta), folds: this.folds };
   }
 
   /** 这周额度快用完或电脑吃紧：不往外分（长活她自己做）、做完不另开会话回头看、下意识也不开工（spec 13） */
@@ -1437,6 +1590,63 @@ export class Brain {
 
   /** 每个脑区上一次「交给主人之前」拦下的时刻：之后 handover.graceMin 分钟里照发 */
   private readonly handoverHeld = new Map<string, number>();
+  /**
+   * 发给主人的最终回复碰上拦词、被拦下还没了结的（#0095，按 targetKey）：原话、发给谁、到点原话照发的计时器；
+   * 叫醒她的那一条的编号（交给内核了才有）、要结算的是第几轮（从空闲叫起的那一轮；出错的一轮内核可能不报 answering，靠它认）；
+   * carry：叫醒的那一轮被打断了，交给之后第一轮回他的结算；messagedTurn：她最近一次用 message 给他发话是在第几轮；sentOriginal：到点原话已经发了。
+   * 只在叫醒的那一轮结束时结算（别的轮结束不碰它）：给了改过的最终回复 → 发改过的（不再拦；到点原话已经发了的，先在她记忆里记一句）；
+   * 没给、但这一轮里用 message 给他发过话 → 她自己改写了，原话丢掉；没给也没发、或者真出错 → 原话照发，记「拦了没改成」；
+   * 被打断（不是出错）→ 接着拦，等之后第一轮回他的（回别人的不碰）。FINAL_HOLD_MS 到了还没结算 → 原话照发（留着这一项，认晚到的改写版）。
+   * 只在内存里：拦着的这一分多钟里 hhd 重启了，原话就丢了（没发出去，也不会补发；她的记忆里那一笔「先没发」还在）
+   */
+  private readonly finalHeld = new Map<string, { text: string; to: NonNullable<Inbound["replyTo"]>; cancel: void | (() => void); wakeId?: string; turnNo?: number; carry?: boolean; messagedTurn?: number; sentOriginal?: boolean }>();
+  /** 主线结束了几轮（拦下的最终回复认叫醒的那一轮用） */
+  private mainTurnNo = 0;
+  /** 主线这一轮 answering 报过的消息编号（这一轮结束时清） */
+  private mainTurnAnswered = new Set<string>();
+
+  /** 同一个脑区发给同一个人（脑区 + targetKey）：上一条发之前的检查（后一条等它核完再核，#0089） */
+  private readonly sendChecks = new Map<string, Promise<unknown>>();
+  /** 同上：被拦下、还没补发的那条（原话 + 附件、附件、拦下的时刻、拦下时排到第几号、因为它先没发的那几条） */
+  private readonly sendHeld = new Map<string, { msg: string; media?: string; at: number; seq: number; behind: Set<string> }>();
+  /** 发之前的检查一条条编号（认哪些是跟拦下那条一起并行发的） */
+  private sendCheckSeq = 0;
+
+  /**
+   * 发之前的检查按调用顺序一条条来（#0089：并行发 mp4 和一句短话，mp4 在等联想、短话先出去了，补发以后顺序反了）。
+   * 前一条被拦下（词表或交给主人之前）还没原样补发：后面发给同一个人的别的先不发，说一句；
+   * 那条补发了、或者过了 handover.graceMin 就解除。因为这个先没发的，原样再发不再压。
+   * 补发：原样再发；拦下的带附件，同一个附件再发（字改了也算）；拦下的只有字，拦下以后才来的第一条别的（她改过的说法；
+   * 跟它一起并行发的那几条不算，那是后面的话）。前一条的检查 SEND_CHECK_WAIT_MS 还没完：不等了，自己判
+   */
+  private checkInOrder(regionId: string, target: string, text: string, media?: string): Promise<string | null> {
+    const key = `${regionId}\n${targetKey(target)}`;
+    const seq = ++this.sendCheckSeq;
+    const prev = this.sendChecks.get(key);
+    let cancel: void | (() => void);
+    const waited = prev ? Promise.race([prev, new Promise<void>((r) => { cancel = this.later(r, SEND_CHECK_WAIT_MS); })]) : Promise.resolve();
+    const run = waited.then(async () => {
+      if (typeof cancel === "function") cancel();
+      const msg = `${text}\n${media ?? ""}`;
+      const held = this.sendHeld.get(key);
+      if (held && this.now() - held.at >= param(this.db, "handover.graceMin") * 60_000) this.sendHeld.delete(key);
+      else if (held && msg === held.msg) this.sendHeld.delete(key);
+      else if (held && held.media !== undefined && media === held.media) this.sendHeld.delete(key);
+      else if (held && held.media === undefined && seq > held.seq && !held.behind.has(msg)) this.sendHeld.delete(key);
+      else if (held && !held.behind.has(msg)) {
+        held.behind.add(msg);
+        return P.heldBehind(personOfTarget(this.currentPeople(), target)?.name ?? target);
+      }
+      const hold = this.wordCheck(regionId, target, text) ?? await this.claimCheck(regionId, target, text) ?? await this.handoverCheck(regionId, target, text, media);
+      // 先没发的那条原样再发、又被拦了：前面那条还压着，不顶掉它
+      if (hold && !this.sendHeld.has(key)) this.sendHeld.set(key, { msg, ...(media !== undefined ? { media } : {}), at: this.now(), seq: this.sendCheckSeq, behind: new Set() });
+      return hold;
+    });
+    const tail = run.catch(() => {});
+    this.sendChecks.set(key, tail);
+    void tail.then(() => { if (this.sendChecks.get(key) === tail) this.sendChecks.delete(key); });
+    return run;
+  }
 
   /** 她记下的不自然的词（tools.wordListFile，#0015） */
   private readonly wordList: WordList;
@@ -1483,18 +1693,71 @@ export class Brain {
     return P.wordsHeld(hits);
   }
 
+  /** 断言拦下过的话（#0117）：graceMin 里原样再发给同一个人照发 */
+  private readonly claimHeld = new ResendGate();
+
+  /** 发之前看话里的原因、完成类断言（#0117，词表和「这一轮」见 claim.ts）：拦下带上这一轮查过的、跟这句草稿对上的教训（短话也问） */
+  private async claimCheck(regionId: string, target: string, text: string): Promise<string | null> {
+    const hit = this.claimFind(regionId, target, text);
+    if (!hit || !this.claimHeld.first(`${targetKey(target)}\n${text}`, this.now(), param(this.db, "handover.graceMin") * 60_000)) return null;
+    this.log.info("claim check: held a message", { region: regionId, words: hit.words });
+    return P.claimHeld(hit, await this.handoverMatch(regionId, target, text, undefined, true) ?? "");
+  }
+
+  /** 出错当不拦（不能因为这道核对让话发不出去） */
+  private claimFind(regionId: string, target: string, text: string): ClaimHit | null {
+    try { return findClaim(this.central, this.now(), regionId, target, text, personOfTarget(this.currentPeople(), target)); }
+    catch (e) { this.log.warn("claim check failed (sent as is)", { region: regionId, error: String(e).slice(0, 200) }); return null; }
+  }
+
   /**
-   * 交给主人之前（重要的立马贴，不重要的不立刻贴）：给他发图、文件、长稿（或者三分钟里连着贴了不少字）时，
+   * 交给主人之前（重要的立马贴，不重要的不立刻贴）：给他发图、文件、长稿（或者三分钟里连着贴了不少字、碰上了拦词，#0095）时，
    * 拿手上的事和要发的东西联想（先算不挂）。笔记里有强的、标了「提醒：发之前」的条目对得上（11-05 起只认这种）：这条先不发，把对得上的贴给她，确认才记成挂过；
    * 拦过一次以后一阵子照发，不让她发不出去。没有强的不拦、不贴、不记；出错照发
    */
   private async handoverCheck(regionId: string, target: string, text: string, media?: string): Promise<string | null> {
+    const shown = await this.handoverMatch(regionId, target, text, media);
+    if (!shown) return null;
+    // 拦下的这条要她自己再发：一阵子过去还没再发给他，记一条，别让主人白等（review 655b453）
+    const grace = param(this.db, "handover.graceMin") * 60_000;
+    const mark = this.central.lastSeq();   // 按先后认「之后发过没有」，不按时刻（同一毫秒分不出先后）
+    this.later(() => {
+      const resent = this.central.since(mark).some((e) => e.kind === "note" && e.meta?.sent === true && sentTo(e.meta, target));
+      if (!resent) this.log.warn("handover: held a message for the owner and the role has not sent it since", { region: regionId, minutes: grace / 60_000 });
+    }, grace);
+    return `${P.HANDOVER_CHECK}\n${shown}`;
+  }
+
+  /**
+   * 强的、标了「提醒：发之前」、写了拦词的教训里，这段话碰上的拦词（#0095；大小写不分）。没开笔记、没有就是空的
+   */
+  private blockWords(text: string): string[] {
+    // 出错（书架读坏了之类）当没有拦词，照原样发（fail-open：不能因为这道核对让话发不出去）
+    try {
+      if (!this.notesOn()) return [];
+      const strongMin = param(this.db, "strength.strongMin");
+      const t = text.toLowerCase();
+      const words = this.learning!.shelf().pages.flatMap((p) => (p.archived ? [] : p.lessons))
+        .filter((l) => (l.strength ?? 3) >= strongMin && l.send && l.block)
+        .flatMap((l) => l.block!.filter((w) => t.includes(w.toLowerCase())));
+      return [...new Set(words)];
+    } catch (e) {
+      this.log.warn("block words check failed (taken as none, sent as is)", { error: String(e).slice(0, 200) });
+      return [];
+    }
+  }
+
+  /**
+   * 交给主人之前那道核对的判断（handoverCheck 和发给主人的最终回复共用）：拦下就返回贴给她的那几条，并记下拦的时刻；不拦是 null，出错照发。
+   * 短话不问（handover.minChars / burstChars），除非碰上了拦词（#0095）；graceMin 那道门照旧
+   */
+  private async handoverMatch(regionId: string, target: string, text: string, media?: string, force = false): Promise<string | null> {
     if (!this.notesOn() || personOfTarget(this.currentPeople(), target)?.privacy !== "owner") return null;
     const now = this.now();
     if (now - (this.handoverHeld.get(regionId) ?? -Infinity) < param(this.db, "handover.graceMin") * 60_000) return null;
     const len = [...text].length;
     const burst = this.central.recentSent(target, now - HANDOVER_BURST_MS).reduce((n, s) => n + [...s.text].length, 0) + len;
-    if (!media && len < param(this.db, "handover.minChars") && burst < param(this.db, "handover.burstChars")) return null;
+    if (!force && !media && len < param(this.db, "handover.minChars") && burst < param(this.db, "handover.burstChars") && !this.blockWords(text).length) return null;
     // 书架上没有标了「提醒：发之前」的强教训（只有这种能拦，11-05）：问了也拦不下，别白等这一次联想（review 655b453）
     const strongMin = param(this.db, "strength.strongMin");
     if (!this.learning!.shelf().pages.some((p) => p.lessons.some((l) => (l.strength ?? 3) >= strongMin && l.send))) return null;
@@ -1511,14 +1774,7 @@ export class Brain {
       const shown = r.confirm();
       if (!shown.text) return null;
       this.handoverHeld.set(regionId, now);
-      // 拦下的这条要她自己再发：一阵子过去还没再发给他，记一条，别让主人白等（review 655b453）
-      const grace = param(this.db, "handover.graceMin") * 60_000;
-      const mark = this.central.lastSeq();   // 按先后认「之后发过没有」，不按时刻（同一毫秒分不出先后）
-      this.later(() => {
-        const resent = this.central.since(mark).some((e) => e.kind === "note" && e.meta?.sent === true && sentTo(e.meta, target));
-        if (!resent) this.log.warn("handover: held a message for the owner and the role has not sent it since", { region: regionId, minutes: grace / 60_000 });
-      }, grace);
-      return `${P.HANDOVER_CHECK}\n${shown.text}`;
+      return shown.text;
     } catch (e) {
       this.log.warn("handover check failed (sent anyway)", { region: regionId, error: String(e).slice(0, 200) });
       return null;
@@ -1953,8 +2209,29 @@ export class Brain {
 
   /** 前台闲着（可以叫它起来）：没在跑、没在准备、没在翻页或睡觉，也没有压着等它的事（压着的事重启会丢） */
   private frontIdle(): boolean {
+    return this.frontBetween() && this.heldForMain.length === 0;
+  }
+  /** 两轮之间（#0102）：这一轮的话发完了、拦下的最终回复也了结了；压着的都记在 pending 里（重启后接着送）不算忙 */
+  private frontBetween(): boolean {
     const main = this.regions.get("main");
-    return !!main && !main.busy && this.mainPreparing === 0 && !this.turn && !this.sleeping && this.alertness !== "asleep" && this.heldForMain.length === 0;
+    return !!main && !main.busy && this.mainPreparing === 0 && this.sending === 0 && [...this.finalHeld.values()].every((h) => h.sentOriginal) && !this.turn && !this.sleeping && this.alertness !== "asleep" && this.heldForMain.every((h) => h.kept) && this.stuckHeld.length === 0;
+  }
+  /** 部署等重启等久了（repair/restart.ts）：ms 毫秒里记在 pending 里的叫醒先压着，不开新的一轮、不为它打断她；不再续（最后一次到点，留 1 秒富余）就放开，压着的照常叫 */
+  holdForRestart(ms: number): void {
+    this.drainUntil = this.now() + ms;
+    this.later(() => { if (this.now() < this.drainUntil - 1_000) return; this.drainUntil = 0; if (!this.region("main").busy && this.mainPreparing === 0) this.runHeld(); }, ms);
+  }
+  /** 部署等着重启（repair/restart.ts）：专注、任务的下一次叫醒先延后，不再续（ms 到了）就放开照叫。专注里一轮完 1 秒就叫下一轮，不留这个空隙，30 秒一跳的 tick 碰不上两轮之间（#0102） */
+  holdFocus(ms: number): void { this.focusHeldUntil = this.now() + ms; }
+  private focusHeld(): boolean { return this.now() < this.focusHeldUntil; }
+  private focusHeldUntil = 0;
+  /** 给主线的一句（部署等重启等久了）：她空着就叫，在忙就压着、这一轮完了先给她（压着它不算两轮之间：重启会丢）。递不进去（翻页、睡着）回 false，调的人下次再试 */
+  restartNotice(text: string): boolean {
+    const main = this.regions.get("main");
+    if (!main || this.turn || this.sleeping || this.alertness === "asleep") return false;
+    if (!main.busy && this.mainPreparing === 0) this.wakeMain(text, { cause: "other" });
+    else this.heldForMain.push({ human: false, conv: "", run: () => { this.restartNotice(text); } });
+    return true;
   }
 
   /**
@@ -1965,7 +2242,7 @@ export class Brain {
     const main = this.regions.get("main");
     if (!main || this.turn || this.sleeping || this.alertness === "asleep") return;
     // 刚说完一轮、气泡还在发时压着同一个人的话：让它先（不然这件开的一轮做多久，那几句就等多久，复核 11-13）
-    if (!main.busy && this.mainPreparing === 0 && this.mergedHeld.size === 0) { this.wakeMain(text, { cause }); return; }
+    if (!main.busy && this.mainPreparing === 0 && [...this.mergedHeld.values()].every((m) => m.held.kept && this.now() < this.drainUntil)) { this.wakeMain(text, { cause }); return; }
     this.heldForMain.push({ human: false, conv: "", run: () => this.wakeMainSoon(text, cause) });
   }
 
@@ -2416,6 +2693,20 @@ export class Brain {
     return text ? B.brain.repairNoteForOwner(text) : "";
   }
 
+  /** 回人的那一轮最后写的话有正文又带了不发的标记（#0068）：整段照旧不发，记一行日志，下一轮告诉她一次 */
+  private noteDroppedBody(reply: string, to: NonNullable<Inbound["replyTo"]>): void {
+    if (!/\bNO_REPLY\b/.test(reply)) return;
+    const chars = reply.replace(/\bNO_REPLY\b/g, "").trim().length;
+    if (!chars) return;
+    this.droppedBody = chars;
+    this.log.info("final reply dropped: a body with the not-sent mark", { to: to.target, chars });
+  }
+  private takeDroppedBodyHint(): string {
+    const chars = this.droppedBody;
+    this.droppedBody = 0;
+    return chars ? B.brain.droppedBodyHint(chars) : "";
+  }
+
   /**
    * 有一轮最后写的话没人收：自己醒的这一轮告诉她（回人的那一轮不夹，那一轮最后写的话是要发给他的）；
    * 一小时最多一次，这期间再有的不攒着
@@ -2594,6 +2885,7 @@ export class Brain {
       // 有人找她的照真人消息的规矩：按谁算会话，压着、等久了打断，不插进她自己的那一轮（M2）
       this.wakeMain(P.senseSeen(items.length), {
         ...(pri ? { urgent: pri.urgent ?? B.brain.senseGateWhoDefault, conv: batch.key!, who } : {}),
+        speakerItems: items,
         record, cue: this.gateCue(items[0]!), noInterject: !pri, rerun: batch.rerun, gate: true, cause: "gate",
       });
       batch.waking = this.gateOpen === batch;
@@ -2861,25 +3153,43 @@ export class Brain {
     return Object.keys(this.cfg.channels).length > 0;
   }
 
+  /** 电话通着时压着的那次主线叫醒（专注、任务、放空），挂了补叫（#0099 第 11 步） */
+  private callHeld: (() => void) | null = null;
+
   private wakeMain(text: string, opts: WakeOpts = {}): void {
+    // the login is lost, so no turn can think: what comes again by itself (focus, the task, wandering, the senses) is let
+    // go; the rest (someone looking for her, a reminder, a helper back) is kept for when the login works again
+    if (this.stuck && !this.stuckTrying) {
+      if (STUCK_LET_GO.has(opts.cause ?? "other")) return;
+      this.holdWhileStuck(opts.rerun ?? (() => this.wakeMain(text, opts)));
+      this.log.info("main wake held: she is stuck", { kind: this.stuck.kind, cause: opts.cause ?? "other", held: this.stuckHeld.length });
+      return;
+    }
+    // 电话通着：专注、任务续跑、放空先不叫（21:21 那通主线每几秒一轮、每轮读约 29 万），记下最后一次，挂了 tick 补叫
+    if (this.speech?.inCall && CALL_HOLDS.has(opts.cause ?? "other")) {
+      if (!this.callHeld) this.log.info("main wake held: on the phone", { cause: opts.cause ?? "other" });
+      this.callHeld = opts.rerun ?? (() => this.wakeMain(text, opts));
+      return;
+    }
     // connected to no channel: what the role would send it keeps for the owner's next word instead
     if (!this.hasChannels()) text = text.replaceAll(P.VIA_MESSAGE, P.VIA_KEEP);
     const main = this.region("main");
     const conv = (r: Inbound["replyTo"]) => (r ? `${r.channel}:${r.target}` : "");
     const key = opts.conv ?? conv(opts.replyTo);
     const priority = Boolean(opts.human || opts.urgent);   // 真人的消息、群里 @她：排在前面，等久了打断
-    const busy = main.busy || this.mainPreparing > 0;
-    if (busy && priority) this.mainWaiting.push({ conv: key, who: opts.who || opts.urgent || opts.replyTo?.name || opts.replyTo?.target || B.brain.mainWaitingWhoDefault, nudged: false });
+    const draining = !!opts.pendingId && this.now() < this.drainUntil;
+    const busy = main.busy || this.mainPreparing > 0 || draining;
+    if (busy && priority && !draining) this.mainWaiting.push({ conv: key, who: opts.who || opts.urgent || opts.replyTo?.name || opts.replyTo?.target || B.brain.mainWaitingWhoDefault, nudged: false });
     // 同一件事并进这一轮：同一个人的真人消息；闸门送来的、她这一轮已经在看的那个人
     const same = key === conv(this.mainReplyTo) || (opts.conv !== undefined && this.mainGateConvs.has(opts.conv));
     if (busy && same && !opts.noInterject && opts.humanCtx && opts.record) { this.holdMerged(key, text, opts); return; }
-    if (busy && (opts.noInterject || !same)) {
-      const held = { human: priority, conv: key, run: opts.rerun ?? (() => this.wakeMain(text, opts)) };
+    if (busy && (opts.noInterject || !same || draining)) {
+      const held = { human: priority, conv: key, kept: !!opts.pendingId, run: opts.rerun ?? (() => this.wakeMain(text, opts)) };
       this.heldForMain.push(held);
       if (priority) {
         // 只管自己这条：已经放进去了就不打断；她这一轮正在回真人（含闸门送来的人）也不打断（打断了那一轮的话就不发了，11-01 22:36）
         this.later(() => {
-          if (this.heldForMain.includes(held) && main.busy && !this.mainTarget() && this.mainGateConvs.size === 0) {
+          if (this.heldForMain.includes(held) && main.busy && !this.mainTarget() && this.mainGateConvs.size === 0 && !(held.kept && this.now() < this.drainUntil)) {
             this.log.info("interrupting main for a waiting message");
             this.taskCut = this.tasks.doing("main").length > 0;
             main.interrupt().catch(() => {});
@@ -2902,14 +3212,15 @@ export class Brain {
       this.learning?.notes.prefixRebuilt(main.id);   // 跟 rotateRegion 一样，只是要在这一叫之前做完
     }
     // 这一叫会开新会话（换班后、会话断了）：附带的东西从头给（旧会话看过的新会话没看过）
-    if (!main.open) { this.shownParallel = null; this.situation?.newMainSession(); }
+    if (!main.open) { this.shownParallel = null; this.speakerShown.clear(); this.situation?.newMainSession(); }
     // 不是真人消息的醒来（专注、手上的事、提醒、感官、放空）：闸门攒着的 work 顺带给，放空那次再给 leisure；接在最后
     const along = opts.human || opts.replyTo ? null : this.takeAlong(opts.leisure === true);
+    const speakers = this.takeSpeakerCards(opts.speakerItems);
     if (opts.gate || along) this.countGateWake();
     // 上一次回复没全发出去的、用了她记下的词的：哪种叫醒都附；没发全的那一行按这一轮回不回那个人换说法（F-1）
     const hint = this.takeWakeHint(opts.replyTo);
     const parallel = this.freshParallel(!opts.human && !opts.replyTo && !opts.urgent);
-    const extra = [parallel.text, this.takeOvernightNote(), withOwner ? this.takeRepairNote() : "", opts.replyTo ? "" : this.takeUnsentHint(), hint.text, along?.text ?? ""].filter(Boolean).join("\n");
+    const extra = [this.takeBackNote(), parallel.text, this.takeOvernightNote(), withOwner ? this.takeRepairNote() : "", opts.replyTo ? "" : this.takeUnsentHint(), this.takeDroppedBodyHint(), hint.text, along?.text ?? "", speakers.text].filter(Boolean).join("\n");
     // 叫醒抛错：顺带取走的那几条放回去，下次叫醒再附（T9）；取走的提醒也放回去
     const send = (rest: string): void => {
       let id: string;
@@ -2921,10 +3232,12 @@ export class Brain {
       const note = merged && opts.humanCtx && opts.replyTo ? P.mergedSaid(opts.replyTo.name ?? opts.replyTo.target) : "";
       const all = [rest, note].filter(Boolean).join("\n");
       const body = all ? `${head}\n\n${all}` : head;
-      try { id = main.wake(body, { human: opts.human }); } catch (e) { along?.release(); hint.release(); parallel.release(); this.shownParallel = null; throw e; }
+      try { id = main.wake(body, { human: opts.human }); } catch (e) { along?.release(); speakers.release(); hint.release(); parallel.release(); this.shownParallel = null; throw e; }
       this.noteMainWake(id, opts.replyTo);
+      opts.onWoken?.(id, merged);   // 叫醒的这一条交给内核了：它的编号（answering 里对得上）、是不是并进了正在跑的那一轮
       if (opts.human && opts.replyTo) this.personWakes.set(convKey(opts.replyTo), { text, opts });
       along?.seen();
+      speakers.seen();
       parallel.seen();
       this.log.info("main wake", { cause: opts.cause ?? "other", ...(opts.resumed ? { resumed: true } : {}), ...(merged ? { merged: true } : {}), ...(shown ? { shown: true } : {}) });
     };
@@ -2962,18 +3275,19 @@ export class Brain {
     if (prev) {
       if (seq !== undefined) prev.seqs.push(seq);
       if (opts.pendingId) prev.pendingIds.push(opts.pendingId);
+      prev.held.kept = prev.held.kept && !!opts.pendingId;
       prev.text = text;
       prev.opts = latest;
       return;
     }
     const held = {
-      human: true, conv: key,
+      human: true, conv: key, kept: !!opts.pendingId,
       run: (): void => {
         const m = this.mergedHeld.get(key);
         if (!m) return;
         // 同一批放出来的、同一个人先放的那件已经在叫醒了（这几句的记录跟着它进去）：接着压，等那一轮结束再结算，别排进内核
         const main = this.region("main");
-        if (main.busy || this.mainPreparing > 0) { this.heldForMain.unshift(held); return; }
+        if (main.busy || this.mainPreparing > 0 || this.now() < this.drainUntil) { this.heldForMain.unshift(held); return; }
         this.mergedHeld.delete(key);
         this.wakeMain(m.text, { ...m.opts, ...(m.seqs.length ? { recordedSeq: Math.max(...m.seqs) } : {}), ...(m.lastUnsent ? { lastUnsent: true } : {}) });
       },
@@ -2982,7 +3296,7 @@ export class Brain {
     this.heldForMain.unshift(held);   // 接着这一轮的话头：排在别人压着的前面（以前是直接并进这一轮的）
     const main = this.region("main");
     this.later(() => {
-      if (this.heldForMain.includes(held) && main.busy && !this.mainTarget() && this.mainGateConvs.size === 0) {
+      if (this.heldForMain.includes(held) && main.busy && !this.mainTarget() && this.mainGateConvs.size === 0 && !(held.kept && this.now() < this.drainUntil)) {
         this.log.info("interrupting main for a waiting message");
         this.taskCut = this.tasks.doing("main").length > 0;
         main.interrupt().catch(() => {});
@@ -3018,7 +3332,8 @@ export class Brain {
    * 返回有没有真交给它东西：没有压着的、放进去的那件什么也没交（run 返回 false）都是 false
    */
   private runHeld(): boolean {
-    const i = Math.max(0, this.heldForMain.findIndex((h) => h.human));
+    const i = this.now() < this.drainUntil ? this.heldForMain.findIndex((h) => !h.kept) : Math.max(0, this.heldForMain.findIndex((h) => h.human));
+    if (i < 0) return false;
     const next = this.heldForMain.splice(i, 1)[0];
     if (!next) return false;
     this.mainWaiting = this.mainWaiting.filter((w) => w.conv !== next.conv);   // 放进去了：这一轮她自己会回，不用再提醒
@@ -3039,6 +3354,7 @@ export class Brain {
    */
   private onMainAnswering(ids: string[]): void {
     this.answeringSeen = true;
+    for (const id of ids) this.mainTurnAnswered.add(id);
     const to = ids.map((id) => this.mainWakeTo.get(id)).filter(Boolean).at(-1) ?? this.mainTurn?.to;
     this.mainTurn = { to };
     if (to) this.mainReplyTo = to;   // 排队看的也是她现在在跟谁说
@@ -3131,8 +3447,12 @@ export class Brain {
    * 这一轮的最终回复发给叫醒她的人（只发最终回复，工具调用之间的自言自语不发）。
    * 按空行拆成几个气泡、中间隔一下；里面有 NO_REPLY 就整条不发（跟 OpenClaw 一样）。
    * 不是被消息叫起来的（专注、感官、放空）一律不发。
+   * 发给主人（私聊）的、里面有拦词的（#0095）：整段先过一遍交给主人之前那道核对，拦下就整段先不发、叫醒她改（holdFinal）。
+   * 里面有原因、完成类断言、这一轮没查够的（#0117，claimFind）也一样。
+   * 没有拦词的照旧马上发；对他还拦着一段时也不核（拦着的那段只在叫醒的那一轮结算，见 finalHeld）。
+   * unchecked：不核（叫醒的那一轮改过的、到点照发的原话：一轮只拦一次）
    */
-  private sendFinalReply(text: string, to: Inbound["replyTo"]): void {
+  private sendFinalReply(text: string, to: Inbound["replyTo"], o: { unchecked?: boolean } = {}): void {
     if (!to) return;
     if (/\bNO_REPLY\b/.test(text)) return;
     const bubbles = splitBubbles(text);
@@ -3141,16 +3461,32 @@ export class Brain {
       this.record("main", "note", B.brain.saidLocallyNote(to.name ?? to.target, text), { sent: true, to: to.target, local: true });
       return;
     }
+    const key = targetKey(to.target);   // QQ 号大小写两种写法都算这个人
+    const pending = this.finalHeld.get(key);
+    const owner = !o.unchecked && !(pending && !pending.sentOriginal) && !to.group && personOfTarget(this.currentPeople(), to.target)?.privacy === "owner";
+    const check = owner && this.blockWords(text).length > 0;
+    const claim = owner ? this.claimFind("main", to.target, text) : null;   // 这一轮查过什么，现在就定下（发之前还要等核对）
     const batch = this.nextSendBatch();   // 这一段的几个气泡同一批（「说过要做」认后来兑现时，同一段里的不算）
     // 这一轮要发的先记成「在路上」，发出去（或失败）一条划掉一条（#0051）
     const queued: Said[] = bubbles.map((b) => ({ text: b, at: this.now(), pending: true, batch }));
-    const key = targetKey(to.target);   // QQ 号大小写两种写法都算这个人
     this.inflight.set(key, [...(this.inflight.get(key) ?? []), ...queued]);
     const settle = (q: Said): void => {
       const rest = (this.inflight.get(key) ?? []).filter((x) => x !== q);
       if (rest.length) this.inflight.set(key, rest); else this.inflight.delete(key);
     };
     const sendAll = async (): Promise<void> => {
+      if (check) {
+        let shown: string | null = null;
+        try { shown = await this.handoverMatch("main", to.target, text); }
+        catch (e) { this.log.warn("final reply check failed (sent as is)", { error: String(e).slice(0, 200) }); }   // fail-open
+        if (shown) { for (const q of queued) settle(q); this.holdFinal(text, to, shown); return; }
+      }
+      if (claim) {
+        const note = P.claimNote(claim, await this.handoverMatch("main", to.target, text, undefined, true) ?? "");
+        for (const q of queued) settle(q);
+        this.holdFinal(text, to, note, true);
+        return;
+      }
       const used: ListedWord[] = [];
       const miss: ReplyMiss = { key, who: to.name ?? to.target, channel: to.channel, target: to.target, ...(to.group ? { group: true } : {}), notSent: [], unsure: [], withheld: [] };
       for (const [i, b] of bubbles.entries()) {
@@ -3187,9 +3523,58 @@ export class Brain {
       // 她要看得见：下一次叫醒时说一句（几轮攒下的并成一行，同一个词留第一次的理由）
       addWords(this.wakeHint.words, used);
     };
+    this.sending += 1;
     this.outbox = this.outbox.then(async () => {
       try { await sendAll(); } finally { for (const q of queued) settle(q); }   // 中途出错也不留「正在发」
-    }).catch((e: unknown) => this.log.error("outbox failed", { error: String(e) }));
+    }).catch((e: unknown) => this.log.error("outbox failed", { error: String(e) })).finally(() => { this.sending -= 1; });
+  }
+
+  /**
+   * 发给主人的最终回复被拦下（#0095）：整段先不发，记进她的记忆，叫醒她一次（回给他），把对得上的那几条贴给她。
+   * 主人一定收得到话：她改了发改过的；叫醒的那一轮没给新回复、也没用 message 给他发过话，或者出错，或者 FINAL_HOLD_MS 到了还没结算，
+   * 原话照发（finalFallback）。结算见 finalHeld
+   */
+  private holdFinal(text: string, to: NonNullable<Inbound["replyTo"]>, shown: string, claim = false): void {
+    const key = targetKey(to.target);
+    const who = to.name ?? to.target;
+    this.record("main", "note", B.brain.finalHeldNote(who, text), { finalHeld: true, to: to.target });
+    const cancel = this.later(() => this.finalFallback(key, "timeout"), FINAL_HOLD_MS);
+    this.finalHeld.set(key, { text, to, cancel });
+    this.log.info("final reply held for the owner", { to: to.target });
+    // 叫醒的这一条交给内核时记下编号；从空闲叫起的，下一轮就是它开的（出错的一轮内核可能不报 answering）
+    const onWoken = (id: string, merged: boolean): void => {
+      const h = this.finalHeld.get(key);
+      if (!h) return;
+      h.wakeId = id;
+      if (!merged) h.turnNo = this.mainTurnNo + 1;
+    };
+    try { this.wakeMain((claim ? P.finalClaimHeld : P.finalReplyHeld)(who, FINAL_HOLD_MS / 1000, text, shown), { replyTo: to, cause: "other", onWoken }); }
+    catch (e) { this.log.warn("final reply held: waking main failed", { error: String(e).slice(0, 200) }); this.finalFallback(key, "wake failed"); }
+  }
+
+  /** 拦下的最终回复了结了：停掉计时器 */
+  private endFinalHold(key: string): void {
+    const h = this.finalHeld.get(key);
+    if (!h) return;
+    this.finalHeld.delete(key);
+    if (typeof h.cancel === "function") h.cancel();
+  }
+
+  /**
+   * 拦下的最终回复没等到改过的：原话照发（不再核，气泡照旧拆），记一笔「拦了没改成」。
+   * 到点发的（timeout）留着这一项、记成原话已发：叫醒的那一轮晚到的改写版还要认得出（照发，先记一句）
+   */
+  private finalFallback(key: string, why: string): void {
+    const h = this.finalHeld.get(key);
+    if (!h || h.sentOriginal) return;
+    if (why === "timeout") {
+      if (typeof h.cancel === "function") h.cancel();
+      h.cancel = undefined;
+      h.sentOriginal = true;
+    } else this.endFinalHold(key);
+    this.log.warn("final reply held for the owner was not revised: sent as it was", { to: h.to.target, why });
+    this.record("main", "note", B.brain.finalHeldUnrevisedNote(h.to.name ?? h.to.target), { finalHeldUnrevised: true, to: h.to.target });
+    this.sendFinalReply(h.text, h.to, { unchecked: true });
   }
 
   /** 最近两小时发给这个目标的话（中央记忆里记了 sent 的），后面接上还在路上的（标 pending） */
@@ -3216,7 +3601,9 @@ export class Brain {
     return inner(r) ?? (r.spec.role === "hippocampus" && this.turn ? { inner: true } : null);
   }
 
-  private onRegionEvent(r: Region, ev: KernelEvent): void {
+  private onRegionEvent(r: Region, event: KernelEvent): void {
+    const ev = r.spec.role === "speech" && this.speech ? this.speech.intercept(event) : event;   // the phone line's words pass its filter
+    if (!ev) return;
     // 一边做着的事、慢慢想的事不算她醒着在忙（不然后台一直干活她夜里就睡不着，review C2）
     if (r.spec.role !== "side" && r.spec.role !== "deep") this.lastActivity = this.now();
     if (r.spec.role === "main" && !this.mainTurnStartedAt && ev.type !== "turn-end") this.mainTurnStartedAt = this.now();
@@ -3231,6 +3618,7 @@ export class Brain {
       }
       case "act":
         if (r.spec.role === "main") { this.pendingSays = []; this.mainActed = true; }   // 说完又去做事：刚才那段是中途的话，不发
+        if (r.spec.role === "main" && this.reflectTurn) { this.reflectTurn.tools += 1; if (readTool(ev.tool, ev.input)) this.reflectTurn.reads += 1; }
         // 存全文（缩小的记忆都要能翻出原样）；渲染时各视角自己截
         this.record(r.id, "act", `${ev.tool} ${JSON.stringify(ev.input)}`, { tool: ev.tool, ...(ev.id ? { id: ev.id } : {}), ...this.innerNow(r) });
         if (ev.id) this.rememberActPath(ev.id, ev.input);
@@ -3247,6 +3635,7 @@ export class Brain {
       case "answering": if (r.spec.role === "main") this.onMainAnswering(ev.ids); return;
       case "turn-end":
         this.countSpend(r.spec.role, ev.total);
+        if (r.spec.role === "main" && this.reflectTurn) this.reflectAdvance();   // a turn the reflection woke, whether or not it did anything
         this.onTurnEnd(r, ev).catch((e: unknown) => this.log.error("turn-end handling failed", { region: r.id, error: e instanceof Error ? e.stack : String(e) }));
         return;
     }
@@ -3265,7 +3654,40 @@ export class Brain {
       const to = this.mainTarget();       // 这时候就定下来：下面要等气泡发完，那几秒里下一轮可能已经开始
       this.pendingSays = [];
       this.mainTurn = null;
-      if (ev.ok && says.length) this.sendFinalReply(says.join("\n\n"), to);   // 被打断 / 出错的那一轮不发半截话
+      // 拦下的最终回复（#0095）：这一轮是不是叫醒她改的那一轮——answering 报了那一条的编号；这一轮什么都没报（出错）时，是那一条从空闲叫起的那一轮
+      this.mainTurnNo += 1;
+      const answered = this.mainTurnAnswered;
+      this.mainTurnAnswered = new Set();
+      // 被打断以后接手的（carry）：之后第一轮回他的（回别人的那几轮不碰它），不看 answering
+      const woken = [...this.finalHeld].filter(([key, h]) => (h.carry ? !!to && targetKey(to.target) === key
+        : h.wakeId !== undefined && (answered.has(h.wakeId) || (answered.size === 0 && h.turnNo === this.mainTurnNo))));
+      // 叫醒的那一轮被打断了（不是真出错）：接着拦，交给接着的那一轮结算（或者到点）
+      const interrupted = !ev.ok && r.interruptedThisTurn;
+      for (const [, h] of woken) {
+        if (!interrupted || h.sentOriginal) continue;
+        h.carry = true;
+        this.log.info("final reply hold: the woken turn was interrupted, still held for the next turn", { to: h.to.target });
+      }
+      const settling = interrupted ? woken.filter(([, h]) => h.sentOriginal) : woken;
+      const reply = says.join("\n\n");
+      const revised = ev.ok && to && !/\bNO_REPLY\b/.test(reply) && splitBubbles(reply).length > 0 ? targetKey(to.target) : null;
+      const revisedHeld = settling.find(([key]) => key === revised)?.[1];
+      if (revisedHeld) {
+        this.endFinalHold(revised!);
+        // 到点原话已经发了：照发改过的，先让她知道他收到了两版
+        if (revisedHeld.sentOriginal) this.record("main", "note", B.brain.finalHeldLateNote(to!.name ?? to!.target), { finalHeldLate: true, to: to!.target });
+        this.log.info("final reply: the revised one after a hold, sent unchecked", { to: to!.target, ...(revisedHeld.sentOriginal ? { late: true } : {}) });
+      }
+      if (ev.ok && says.length) this.sendFinalReply(reply, to, revisedHeld ? { unchecked: true } : {});   // 被打断 / 出错的那一轮不发半截话
+      if (ev.ok && says.length && to) this.noteDroppedBody(reply, to);
+      for (const [key, h] of settling) {
+        if (key === revised) continue;
+        if (h.sentOriginal) this.endFinalHold(key);   // 原话到点发过了，这一轮也没改：了结
+        else if (h.messagedTurn === this.mainTurnNo) {   // 没给新的最终回复，但这一轮里用 message 给他发过话：她自己改写了，原话不发
+          this.endFinalHold(key);
+          this.log.info("final reply hold: no new reply, the role sent to them with message; the held one is dropped", { to: h.to.target });
+        } else this.finalFallback(key, ev.ok ? "no new reply" : "turn failed");
+      }
       // a turn that failed while someone at this computer waits for its answer (hh tell, the console's talk pane, the first
       // greeting): why, and what to do, at once; the waiting command would sit out its ten minutes. One stopped while
       // answering is tried again in a fresh session (afterMainStopped) and an interrupted one goes on: neither is said
@@ -3283,6 +3705,12 @@ export class Brain {
       this.mainTurnStartedAt = 0;
       this.mainLongNudged = false;
       this.mainWaiting = this.mainWaiting.filter((w) => this.heldForMain.some((h) => h.conv === w.conv));   // 还压着的留着，回过的不提
+      // failed on something that does not mend by itself; a refused or interrupted turn is another matter (afterMainStopped)
+      const stuckOn = !ev.ok && !ev.refused && !ev.stopped && !r.interruptedThisTurn ? stuckKind(ev.error) : null;
+      if (stuckOn) this.onStuckFailed(to, ev.error ?? "", stuckOn);
+      else if (!r.interruptedThisTurn) this.stuckFails = null;
+      // a turn that went through: a fresh session is not owed any more; stuck on what she carried, her trial turn got through
+      if (ev.ok) { this.freshFor = null; if (this.stuck?.page) this.backFromStuck(this.stuck); }
       this.mainApiError = !ev.ok && /^api_error/.test(ev.error ?? "");
       if (ev.ok && !to) { this.noteFocusTurn(acted, says.join("\n")); this.noteTaskTurn(acted, says.join("\n")); }
       else if (ev.ok && acted) { this.noteFocusTurn(true, ""); this.noteTaskTurn(true, ""); }   // 回人的那一轮动了手也算在做事（#0060 复核：不然额度紧时回完人要等一刻钟、还说她没做事）
@@ -3400,7 +3828,9 @@ export class Brain {
       // an API key, Bedrock or Vertex has no plan limits: not a failed read, so asked again only at the usual pace (the owner
       // may log in with a subscription meanwhile) and said once, not warned every two minutes
       if (reading === "no-plan") {
-        if (!this.noPlan) this.log.info("quota: this login has no plan limits (an API key or another provider), so there is no reading");
+        // one that had readings and now has none: a subscription's login going wrong (11-19: two minutes before its turns failed)
+        if (!this.noPlan && this.quotaState().at) this.log.warn("quota: a login that had plan limits now has none: it may have been signed out or turned down");
+        else if (!this.noPlan) this.log.info("quota: this login has no plan limits (an API key or another provider), so there is no reading");
         this.noPlan = true;
         return reading;
       }
@@ -3412,6 +3842,222 @@ export class Brain {
       this.log.warn("quota poll failed", { error: String(e) });
       return null;
     }
+  }
+
+  /**
+   * A main turn failed on the login, or on an error that does not mend by itself (STUCK_ERROR). Two running on the login,
+   * three on the same such error: she is stuck. The owner is told once, by HH; what wakes her by itself stops, what comes
+   * is kept, and a one-off call tries every few minutes (STUCK_PROBE_MS) until it goes through. A turn that was answering
+   * someone hands that message over again then, as one stopped half way does (afterMainStopped).
+   */
+  private onStuckFailed(to: Inbound["replyTo"], error: string, kind: "login" | "error"): void {
+    const code = error.replace(/^api_error:/, "");
+    const was = this.stuckFails;
+    const f = this.stuckFails = was && was.kind === kind && (kind === "login" || was.code === code) ? was : { kind, code, first: this.now(), n: 0, again: [] };
+    f.n += 1;
+    const again = to ? this.personWakes.get(convKey(to)) : undefined;
+    if (again) {
+      f.again.push(() => {
+        const { record: _recorded, ...opts } = again.opts;
+        const seq = opts.humanCtx?.seq;
+        this.wakeMain(opts.shownUnsentText ?? again.text, { ...opts, ...(seq !== undefined ? { recordedSeq: seq } : {}), lastUnsent: true });
+      });
+    }
+    // already lost (a turn the kernel opened by itself, one in flight when it was found): what it was answering is kept too
+    if (this.stuck) { this.stuck.turns += 1; for (const w of f.again.splice(0)) this.holdWhileStuck(w); this.saveStuck(); return; }
+    if (f.n < STUCK_RUN[kind] || f.trying) return;
+    if (kind === "login" || !this.driver.ask) { this.becomeStuck(f); return; }
+    // not the login's: a plain one-off call tries first. It goes through: what her turns carried was turned down (a safety
+    // check's invalid_request, a part too big), not her thinking; nothing stops and the run starts again
+    f.trying = true;
+    void this.probe().then((p) => {
+      if (this.stuckFails !== f || this.stuck) return;
+      if (p.ok || (p.code !== undefined && stuckKind(p.code) === null)) {
+        this.log.info("main turns failed on the same error, but a plain call goes through: what they carried, not her thinking", { code, turns: f.n });
+        // the first time a fresh session; after one, the same again is being stuck on what she carries
+        if (this.freshFor !== code) this.freshSession(f);
+        else this.becomeStuck(f, true);
+        return;
+      }
+      this.becomeStuck(f);
+    });
+  }
+
+  /**
+   * What main's turns carry is turned down, not her thinking: her page goes on in a fresh session (the region's own change
+   * of session: the recent part of the page rendered anew, no summary asked of the session that fails), so the raw content
+   * of those turns (an image, a tool's output) is not carried. She reads why first; what those turns were answering comes
+   * again after it. The same error three more times running is being stuck (becomeStuck, page)
+   */
+  private freshSession(f: StuckRun): void {
+    this.freshFor = f.code;
+    this.stuckFails = null;
+    const again = f.again.splice(0);
+    this.backNote = B.brain.freshSessionNote(f.code, f.n, again.length);
+    this.log.warn("main turns fail on what they carry: a fresh session for her page", { code: f.code, turns: f.n, again: again.length });
+    this.region("main").pendingRotate = true;   // wakeMain changes it before the next wake (now, when she is not mid-turn)
+    for (const w of again) w();
+  }
+
+  private becomeStuck(f: StuckRun, page = false): void {
+    this.stuck = { kind: f.kind, since: f.first, turns: f.n, code: f.code, told: false, held: 0, gone: 0, ...(page ? { page: true as const } : {}) };
+    for (const w of f.again.splice(0)) this.holdWhileStuck(w);
+    this.saveStuck();
+    this.log.warn(f.kind === "login" ? "claude login lost: main turns fail on it" : "thinking stuck: main turns fail on the same error", { since: new Date(f.first).toISOString(), turns: f.n, code: f.code });
+    void this.tellStuck();
+    this.probeLater();
+  }
+
+  /** A one-off call on main's model, in a process of its own (it reads the login and the config as they are now): through, or the API's code and what came back */
+  private async probe(): Promise<{ ok: true } | { ok: false; code?: string; msg: string }> {
+    try {
+      await this.driver.ask!({ model: modelOf(this.cfg, this.region("main").spec), system: "Reply with the word OK.", prompt: "OK?", cwd: this.cfg.workspace, env: kernelEnv(this.cfg), claudeExecutable: this.cfg.kernel.claudeExecutable, timeoutMs: 60_000 });
+      return { ok: true };
+    } catch (e) {
+      const msg = String(e), code = /api_error:(\w+)/.exec(msg)?.[1];
+      return { ok: false, msg, ...(code ? { code } : {}) };
+    }
+  }
+
+  /**
+   * The owner told, once a time she is stuck, by HH itself (the kernel cannot speak now), on the first channel that reaches
+   * them; kernel.tellLoginLost false: not. An error not the login's that comes and goes is told once in six hours
+   */
+  private tellStuck(): Promise<void> {
+    // one at a time: each try of the probe says it again until it gets through, and a change of what she is stuck on asks
+    // too; both at once would say it twice
+    this.tellingStuck ??= this.sayStuck().finally(() => { this.tellingStuck = null; });
+    return this.tellingStuck;
+  }
+  private tellingStuck: Promise<void> | null = null;
+
+  private async sayStuck(): Promise<void> {
+    const lost = this.stuck;
+    if (!lost || lost.told || this.cfg.kernel.tellLoginLost === false) return;
+    if (lost.kind === "error") {
+      let last: { code?: string; at?: number } = {};
+      try { last = JSON.parse(kvGet(this.db, STUCK_TOLD_KEY) ?? "{}") as typeof last; } catch { /* not told yet */ }
+      if (last.code === lost.code && this.now() - (last.at ?? 0) < 6 * 3_600_000) {
+        lost.told = true;
+        this.saveStuck();
+        this.log.info("thinking stuck again on the same error: the owner was told of it lately, not again", { code: lost.code });
+        return;
+      }
+    }
+    const text = lost.kind === "login" ? B.brain.loginLostOwner(this.dayClock(lost.since), lost.code) : B.brain.stuckOwner(this.dayClock(lost.since), lost.code, lost.page === true);
+    const people = this.currentPeople();
+    for (const channel of Object.keys(this.cfg.channels)) {
+      for (const key of ownersOf(people.registry)) {
+        const target = people.targetFor(key, channel);
+        if (!target) continue;
+        const r = await this.send({ channel, target, text }).catch((e: unknown) => ({ ok: false, out: String(e) }));
+        // not sure it went (it may have arrived): counted as told, so the next try does not say it twice (#0096)
+        const unsure = "unsure" in r && !!r.unsure;
+        if (!r.ok && !unsure) { this.log.warn("stuck: telling the owner failed", { channel, out: r.out.slice(-200) }); continue; }
+        lost.told = true;
+        if (this.stuck === lost) this.saveStuck();
+        if (lost.kind === "error") kvSet(this.db, STUCK_TOLD_KEY, JSON.stringify({ code: lost.code, at: this.now() }));
+        this.log.info("stuck: the owner was told", { channel, kind: lost.kind, ...(unsure ? { unsure: true } : {}) });
+        return;
+      }
+    }
+    this.log.warn("stuck: no channel reaches the owner to say so");
+  }
+
+  private probeLater(): void {
+    // still stuck and the owner not yet reached (no channel took it, or a restart came first): said again with each try (#0096)
+    this.later(() => { void this.checkLogin().then((ok) => { if (!ok) { void this.tellStuck(); this.probeLater(); } }); }, this.stuck?.page ? STUCK_PAGE_TRY_MS : STUCK_PROBE_MS);
+  }
+
+  /**
+   * Whether she can think (hh login-check, the console after a sign-in or a change of model, and every few minutes while she
+   * is stuck): not stuck, yes; stuck, a one-off call on main's model tries, in a process of its own, so it reads the login
+   * and the config as they are now. Back: the sessions that kept failing are closed (each opens anew on its next turn), and
+   * what was kept is woken in order, the first wake saying how long it lasted.
+   */
+  async checkLogin(): Promise<boolean> {
+    const lost = this.stuck;
+    if (!lost) return true;
+    if (lost.page) {
+      // stuck on what her turns carry: a plain call goes through anyway. The first of what is kept goes as her own turn, in
+      // a fresh session; through (onTurnEnd), she is back; failing, it is kept again
+      const first = this.stuckHeld.shift();
+      if (first) {
+        lost.held = this.stuckHeld.length;
+        this.saveStuck();
+        this.region("main").pendingRotate = true;
+        this.log.info("stuck on what she carries: one kept wake tried as her own turn", { code: lost.code, held: lost.held });
+        this.stuckTrying = true;
+        try { first(); } finally { this.stuckTrying = false; }
+      }
+      return false;
+    }
+    if (!this.driver.ask) return false;
+    const p = await this.probe();
+    if (!p.ok) {
+      // the API's code (api_error:<code>, as a turn reports it): still stuck on a login error or another that does not mend
+      // by itself; another (a limit, an overloaded model) means the call was taken. No code: still stuck when nothing came back
+      // at all (a timeout, no process), when it was stuck on such an error, or when what came back reads like a login error
+      if (p.code ? stuckKind(p.code) !== null : lost.kind === "error" || !/is_error/.test(p.msg) || /authenticat|\/login|\b401\b|credential|oauth/i.test(p.msg)) {
+        // stuck on another thing now (the login back, but a model the API does not know): one state, and the owner told of
+        // the new thing once more
+        const now = p.code ? stuckKind(p.code) : null;
+        if (now && this.stuck === lost && (now !== lost.kind || (now === "error" && p.code !== lost.code))) {
+          Object.assign(lost, { kind: now, code: p.code, told: false });
+          this.saveStuck();
+          this.log.warn("stuck on another thing now", { kind: now, code: p.code });
+          void this.tellStuck();
+        }
+        this.log.info("still stuck", { kind: lost.kind, error: p.msg.slice(0, 200) });
+        return false;
+      }
+      this.log.info("thinking works again; the try failed on something else", { error: p.msg.slice(0, 200) });
+    }
+    if (this.stuck !== lost) return true;
+    this.backFromStuck(lost);
+    return true;
+  }
+
+  /**
+   * She can think again: what was kept is woken in order, the first wake saying how long it lasted. The sessions that kept
+   * failing are closed (each opens anew on its next turn); stuck on what she carried, her trial turn went through in a
+   * fresh session already, which stays
+   */
+  private backFromStuck(lost: Stuck): void {
+    if (this.stuck !== lost) return;
+    const held = this.stuckHeld.splice(0);
+    this.stuck = null;
+    this.stuckFails = null;
+    this.freshFor = null;
+    this.saveStuck();
+    const now = this.now();
+    const minutes = Math.max(1, Math.round((now - lost.since) / 60_000));
+    this.backNote = lost.kind === "login" ? B.brain.loginBackNote(this.dayClock(lost.since), this.dayClock(now), minutes, held.length, lost.gone, lost.code)
+      : B.brain.stuckBackNote(lost.code, this.dayClock(lost.since), this.dayClock(now), minutes, held.length, lost.gone);
+    this.log.info(lost.kind === "login" ? "claude login back" : "thinking back", { code: lost.code, since: new Date(lost.since).toISOString(), minutes, held: held.length, gone: lost.gone, ...(lost.page ? { page: true } : {}) });
+    if (!lost.page) for (const r of this.regions.values()) if (!r.busy) void r.close();
+    for (const wake of held) wake();
+  }
+
+  private holdWhileStuck(wake: () => void): void {
+    this.stuckHeld.push(wake);
+    if (this.stuck) { this.stuck.held = this.stuckHeld.length; this.saveStuck(); }
+  }
+
+  private saveStuck(): void { kvSet(this.db, STUCK_KEY, JSON.stringify(this.stuck)); }
+
+  private takeBackNote(): string {
+    const note = this.backNote;
+    this.backNote = "";
+    return note;
+  }
+
+  /** a time of day in the role's zone, with the date when it is not today's */
+  private dayClock(ts: number): string {
+    const tz = this.cfg.schedule.timezone;
+    const day = (t: number) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(t);
+    const o: Intl.DateTimeFormatOptions = { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false, ...(day(ts) !== day(this.now()) ? { month: "2-digit", day: "2-digit" } : {}) };
+    return new Intl.DateTimeFormat(dateLocale(), o).format(ts);
   }
 
   /** hh gate probe：量一次性调用的固定开销，再看同一张卡连问两次第二次吃没吃到缓存 */
@@ -3456,6 +4102,9 @@ export class Brain {
     const until = Math.max(this.now() + minutes * 60_000, this.work && this.now() < this.work.until ? this.work.until : 0);
     this.work = { until, why };
     kvSet(this.db, WORK_KEY, JSON.stringify(this.work));
+    const day = localTime(this.now(), this.cfg.schedule.timezone).day;
+    const had = JSON.parse(kvGet(this.db, FOCUS_DAY_KEY) ?? "{}") as { day?: string; n?: number };
+    kvSet(this.db, FOCUS_DAY_KEY, JSON.stringify({ day, n: had.day === day ? (had.n ?? 0) + 1 : 1 }));
     this.wakeMain(B.brain.focusStarted(P.FOCUS_REGULAR, why), { cue: why, cause: "focus" });
   }
 
@@ -3478,10 +4127,145 @@ export class Brain {
 
   /** 结束现在这段排出来的专注（主人用） */
   stopWork(): boolean {
+    if (this.work?.reflect) this.endReflect(false);
     const had = this.work !== null && this.now() < this.work.until;
     this.work = null;
     kvSet(this.db, WORK_KEY, "null");
     return had;
+  }
+
+  // ---------- the evening reflection (schedule.reflect, src/reflect.ts) ----------
+  /**
+   * Tonight's reflection, when it is time: leadMinutes before the night's sleep, once a night (REFLECT_KEY). Waits while main
+   * is in a turn, in a call or in other focus, and starts late with what is left before the sleep (the sleep is not put off);
+   * skips, and says why, when fewer than minMinutes are left, the login is lost, the week's quota is past
+   * focusQuotaWeekMax or the night has already been slept. Returns true when it started her.
+   */
+  private async reflectIfDue(now: number): Promise<boolean> {
+    const r = reflectOf(this.cfg.schedule);
+    if (!r) return false;
+    const s = this.cfg.schedule;
+    const w = reflectWindow(now, s.timezone, s.nightSleep, r.leadMinutes);
+    if (now < w.start || now >= w.sleep || kvGet(this.db, REFLECT_KEY) === w.night) return false;
+    const skip = (why: string): false => { kvSet(this.db, REFLECT_KEY, w.night); this.log.info("reflect: skipped", { why, day: localTime(now, s.timezone).day }); return false; };
+    const left = w.sleep - now;
+    if (kvGet(this.db, NIGHT_KEY) === w.night) return skip("slept");
+    if (this.stuck) return skip(this.stuck.kind === "login" ? "login" : "stuck");   // she cannot think now: no reflection tonight
+    if (this.focusQuotaTight() !== null) return skip("quota");
+    const call = this.speech?.inCall === true;
+    if (call || this.region("main").busy || (this.work !== null && now < this.work.until)) return left < r.minMinutes * 60_000 ? skip(call ? "call" : "busy") : false;
+    if (left < r.minMinutes * 60_000) return skip("late");
+    const minutes = Math.min(r.minutes, Math.floor(left / 60_000));
+    const ws = this.cfg.workspace;
+    const day = localTime(now, s.timezone).day;
+    const page = dayPage(r.file, day);
+    try { ensureTopics(join(ws, r.file)); } catch (e) { this.log.warn("reflect: list not written", { error: String(e).slice(0, 200) }); }
+    const topics = rotateTopics(readTopics(join(ws, r.file)), kvGet(this.db, REFLECT_FROM_KEY));
+    const last = lastPage(ws, r.file, day);
+    if (!topics.length && !last) return skip("empty");
+    kvSet(this.db, REFLECT_KEY, w.night);   // before the ledger is gathered: a tick meanwhile does not start it again
+    const ledger = await this.reflectLedger(day);
+    const until = now + minutes * 60_000;
+    const text = reflectText({
+      minutes, end: hhmm(until, s.timezone), file: r.file, page, last, topics, ledger,
+      has: { notebook: this.moduleOn("learning"), goals: this.moduleOn("goals"), bugs: this.moduleOn("repair") },
+    });
+    // k: the item this turn is on; 0 is the last page's next steps, a turn of their own before item 1
+    this.work = { until, why: B.brain.reflectWhy, reflect: { day, page, since: now, topics, k: last ? 0 : 1 } };
+    kvSet(this.db, WORK_KEY, JSON.stringify(this.work));
+    this.focusIdle = 0;
+    this.log.info("reflect: started", { minutes, day });
+    this.wakeMain(text, { cue: B.brain.reflectWhy, cause: "focus", onWoken: this.reflectWoken });
+    return true;
+  }
+
+  /**
+   * Today's ledger, laid out once at the start of the reflection: the modules' facts of the day (goals, the bug book…),
+   * the day's recurrences, tasks and focus, who she talked with, and the sentences she sent that say a cause or that
+   * something is done (her #0117 word lists). Counts, names from her list and her own words only: nobody else's words
+   */
+  private async reflectLedger(day: string): Promise<string[]> {
+    const R = P.REFLECT;
+    const tz = this.cfg.schedule.timezone;
+    const capped = (rows: string[], n: number, what: string): string[] => (rows.length > n ? [...rows.slice(0, n), R.lineMore(what, rows.length - n)] : rows);
+    const lines = [...(await this.modules?.reflectLines(day) ?? [])];
+    const learning = this.moduleOn("learning") ? this.learning : undefined;
+    if (learning) {
+      try {
+        const r = recurToday({ db: learning.db, shelf: learning.shelf(), day, tz, shelfDir: learning.shelfDir });
+        const row = (x: string): string => x.replace(/^- /, "");
+        lines.push(...capped([...r.mounted.map((x) => R.lineRecurMounted(row(x))), ...r.unmounted.map((x) => R.lineRecur(row(x)))], 5, R.whatRecurs));
+      } catch (e) { this.log.warn("reflect: recurrences not read", { error: String(e).slice(0, 200) }); }
+    }
+    const from = dayStart(day, tz);
+    lines.push(...capped(this.tasks.startedSince(from).map((t) => R.lineTask(t.state, t.topic)), 6, R.whatTasks));
+    const focus = JSON.parse(kvGet(this.db, FOCUS_DAY_KEY) ?? "{}") as { day?: string; n?: number };
+    lines.push(R.lineFocus(this.cfg.schedule.focusSlots.length, focus.day === day ? focus.n ?? 0 : 0));
+    const people = this.currentPeople();
+    const talked = new Map<string, { heard: number; sent: number }>();
+    const others = new Set<string>();
+    const said: string[] = [];
+    for (const e of this.central.chatSince(from)) {
+      const out = e.kind === "note" && e.meta?.sent === true;
+      const inn = e.kind === "input" && e.src === "外界" && e.meta?.from !== "感官";
+      const target = out ? e.meta?.to : inn ? (e.meta?.replyTo as { target?: unknown } | undefined)?.target ?? e.meta?.from : undefined;
+      if (typeof target !== "string") continue;
+      const who = personOfTarget(people, target)?.name;
+      if (out) for (const x of claimSentences(sentBody(e.text))) said.push(R.lineSaid([...x].length > 60 ? `${[...x].slice(0, 60).join("")}…` : x, who ?? R.someone, hhmm(e.ts, tz)));
+      if (!who) { others.add(targetKey(target)); continue; }
+      const c = talked.get(who) ?? { heard: 0, sent: 0 };
+      if (out) c.sent += 1; else c.heard += 1;
+      talked.set(who, c);
+    }
+    const byCount = [...talked].sort((a, b) => b[1].heard + b[1].sent - a[1].heard - a[1].sent);
+    lines.push(...byCount.slice(0, 6).map(([who, c]) => R.lineTalked(who, c.heard, c.sent)), ...(others.size ? [R.lineTalkedOthers(others.size)] : []));
+    lines.push(...capped(said, 8, R.whatSaids));
+    return lines;
+  }
+
+  /** A reflection turn of main is over: its counts are logged (reflect: item), then the next item is named, or after the last one the reflection ends */
+  private reflectAdvance(): void {
+    const r = this.work?.reflect;
+    const t = this.reflectTurn;
+    this.reflectTurn = null;
+    if (!r || !t) return;
+    this.log.info("reflect: item", { k: r.k, tools: t.tools, reads: t.reads, day: r.day });
+    if (r.k >= r.topics.length) { this.endReflect(true); return; }
+    r.k += 1;
+    kvSet(this.db, WORK_KEY, JSON.stringify(this.work));
+  }
+
+  /**
+   * The reflection is over: through the list (done), or its time is up or the owner stopped the focus. Counted; a list not
+   * gone through leaves the item it stopped at, which the next night starts from (REFLECT_FROM_KEY)
+   */
+  private endReflect(done: boolean): void {
+    const w = this.work;
+    if (!w?.reflect) return;
+    const r = w.reflect;
+    let nextSteps = 0, cites = { cited: 0, none: 0 };
+    try {
+      const text = readFileSync(join(this.cfg.workspace, r.page), "utf8");
+      nextSteps = countNextSteps(text);
+      cites = countCites(text);
+    } catch { /* no page written */ }
+    const now = this.now();
+    const items = done ? r.topics.length : Math.max(0, r.k - 1);
+    kvSet(this.db, REFLECT_FROM_KEY, done ? "" : r.topics[Math.max(0, r.k - 1)] ?? "");
+    this.log.info("reflect: done", { minutes: Math.round((Math.min(now, w.until) - r.since) / 60_000), nextSteps, items, of: r.topics.length, ...cites, day: r.day });
+    this.work = { until: Math.min(w.until, now), why: w.why };
+    this.reflectTurn = null;
+    kvSet(this.db, WORK_KEY, JSON.stringify(this.work));
+  }
+
+  /** In the reflection, the nudge for the item it is on; null outside it */
+  private reflectContinue(): string | null {
+    const w = this.work;
+    return w?.reflect && this.now() < w.until ? reflectNext(w.reflect.k, w.reflect.topics, hhmm(w.until, this.cfg.schedule.timezone), w.reflect.page) : null;
+  }
+
+  private moduleOn(name: string): boolean {
+    return this.modules?.loaded.some((l) => l.spec.name === name) ?? false;
   }
 
   /** 前台每次工具调用之后补的一句：有人在等她回（每人提醒一次），这一轮做太久了（一轮提醒一次） */
@@ -3545,13 +4329,15 @@ export class Brain {
       : this.focusIdle > 0 && this.idleOften() ? `${P.FOCUS_CONTINUE}\n${P.FOCUS_IDLE_OFTEN}`
       : this.focusIdle > 0 ? `${P.FOCUS_CONTINUE}\n${P.FOCUS_FIND_WORK}`
       : P.FOCUS_CONTINUE;
+    const nudge = this.reflectContinue();
+    const next = nudge ?? text;
     const token = ++this.focusTimer;
     const fire = (): void => {
       if (token !== this.focusTimer) return;                 // 有更新的定时器了
       if (!this.currentFocusSlot() || this.alertness === "asleep") return;
-      if (this.turn || main.busy) { this.later(fire, FOCUS_GAP_MS); return; }   // 翻页中 / 主线忙：等一下再看
+      if (this.turn || main.busy || this.focusHeld()) { this.later(fire, FOCUS_GAP_MS); return; }   // 翻页中 / 主线忙 / 部署等着重启（holdFocus）：等一下再看
       if (this.herWorking()) { this.parkFocus(); return; }   // 等的这一会儿后台开工了
-      this.wakeMain(text, { cause: "focus" });
+      this.wakeMain(next, { cause: "focus", ...(nudge ? { onWoken: this.reflectWoken } : {}) });
     };
     this.later(fire, tight !== null ? FOCUS_TIGHT_GAP_MS : this.focusWaiting || this.mainApiError ? FOCUS_WAIT_MS : FOCUS_GAP_MS);
   }
@@ -3577,7 +4363,7 @@ export class Brain {
       const t = this.tasks.doing("main").find((x) => x.id === task.id);
       if (token !== this.taskTimer || !t || off()) return;
       if (this.region("main").busy || this.heldForMain.length) return;   // that turn's end looks again
-      if (this.turn) { this.later(fire, FOCUS_GAP_MS); return; }
+      if (this.turn || this.focusHeld()) { this.later(fire, FOCUS_GAP_MS); return; }
       const go = P.mainTaskContinue(t.topic, this.taskCut, this.taskIdle && tight === null);
       this.taskCut = false;
       this.wakeMain(tight !== null ? `${go}\n${P.focusQuotaTight(tight, FOCUS_TIGHT_GAP_MS / 60_000)}` : this.taskWaiting ? P.mainTaskWaiting(t.topic) : go, { cause: "task" });
@@ -3616,7 +4402,7 @@ export class Brain {
       this.focusParked = false;
       this.focusParkedSince = 0;
       const tight = this.focusIdle > 0 ? this.focusQuotaTight() : null;   // 额度紧：不逼她找事做，说挑轻活（#0060）
-      this.wakeMain(tight !== null ? focusTightText(tight) : this.focusIdle > 0 ? `${P.FOCUS_CONTINUE}\n${P.FOCUS_FIND_WORK}` : P.FOCUS_CONTINUE, { cause: "focus" });
+      this.wakeMain(this.reflectContinue() ?? (tight !== null ? focusTightText(tight) : this.focusIdle > 0 ? `${P.FOCUS_CONTINUE}\n${P.FOCUS_FIND_WORK}` : P.FOCUS_CONTINUE), { cause: "focus" });
     }, Math.max(FOCUS_GAP_MS, left));
   }
 
@@ -3670,7 +4456,8 @@ export class Brain {
 
   /** now=true（手动翻页）：主线忙就不等了，直接交给海马 */
   startPageTurn(opts: { now?: boolean } = {}): void {
-    if (this.turn || this.sleeping) return;
+    // a page turn writes its summary with the login: not while it is lost (the page waits; it turns once the login is back)
+    if (this.turn || this.sleeping || this.stuck) return;
     const main = this.regions.get("main");
     // 分叉主线会话压缩：整页本来就在主线的会话和缓存里，分叉一份把压缩要求当一条消息发进去，按读缓存算。
     // 主线这一轮还没完、或者正要叫醒她，就先不翻（半截的回合分叉不了），她这一轮结束会再看一次；页已经大出很多就不等了，照旧交给海马。
@@ -3771,7 +4558,7 @@ export class Brain {
     const page = visibleTo(this.central.pageUpTo(this.epoch.id, this.turn.cutSeq), hippo.id).filter((e) => e.src !== hippo.id);
     // 照主线眼前的样子压：她自己的原样（一条最多 COMPACT_ITEM_CHARS 字），别的脑区的工具结果折成一行、动作截到 300 字，说的记的照旧。
     // 翻页按她眼前算以后（11-04），一页里帮手的原文能到眼前的几倍，全量喂进去会超过海马的上下文
-    const text = renderMemory(page, (s, e) => this.labelOf(s, e), { maxItemChars: COMPACT_ITEM_CHARS, timezone: this.cfg.schedule.timezone, seqs: true, mode: "sync", fullFor: "main", thinkChars: this.cfg.limits.syncThinkChars ?? 0, folds: this.folds });
+    const text = renderMemory(page, this.labeler(), { maxItemChars: COMPACT_ITEM_CHARS, timezone: this.cfg.schedule.timezone, seqs: true, mode: "sync", fullFor: "main", thinkChars: this.cfg.limits.syncThinkChars ?? 0, folds: this.folds });
     try {
       hippo.wake(`${text}\n\n${P.compactPrompt(BLOCK_MAX_CHARS)}`, { raw: true });
     } catch (e) {
@@ -4123,7 +4910,7 @@ export class Brain {
         const { recallNotes: _notes, askNotes: _ask, ...ctx } = this.toolContext(id);
         const replayCtx: ToolContext = {
           ...ctx, workspace: x.workspace,
-          recallLocal: (args) => recallCentral(x.db, args, { timezone: this.cfg.schedule.timezone, labels: (src) => this.labelOf(src) || B.common.self, folds: this.folds }),
+          recallLocal: (args) => recallCentral(x.db, args, this.recallOpts()),
           recallQuotes: (q, who, o) => x.mem.quotes(q, { ...(who ? { who } : {}), ...(o?.olderOnly ? { olderOnly: true } : {}) }),
           recallQuotesDay: (day, who) => x.mem.quotesDay(day, who ? { who } : {}),
           askNotes: async () => S.replay.notHere,
@@ -4534,6 +5321,12 @@ export class Brain {
 
     this.sweepBackgrounds();
     if (!this.sleeping && this.alertness !== "asleep") this.resumeDeep(true);
+    if (this.callHeld && !this.speech?.inCall) {   // 电话挂了：通话中压着的那次专注续跑补叫（#0099 第 11 步）
+      const run = this.callHeld;
+      this.callHeld = null;
+      this.log.info("main wake after the call");
+      run();
+    }
 
     // 看门狗：翻页 / 睡觉卡太久就放弃，免得一直卡着
     if (this.turn && now - this.turn.since > TURNING_WATCHDOG_MS) {
@@ -4558,6 +5351,8 @@ export class Brain {
       await this.wakeUp("failed");
     }
 
+    if (this.work?.reflect && now >= this.work.until) this.endReflect(false);   // before the night's sleep can come, so it is counted
+
     const busy = [...this.regions.values()].some((r) => r.busy && r.spec.role !== "side" && r.spec.role !== "deep");   // 后台和下意识在忙不挡睡觉（睡前会先放下）
     const slot = this.currentFocusSlot();
 
@@ -4570,6 +5365,14 @@ export class Brain {
       inFocus: slot !== null || this.nightRest(now),   // 夜里放空不小睡（推迟了的一夜留着的块别被小睡清掉、再记一句「做完了」）；到了必须睡照睡
       nightDue: nightSleepDue(now, s.timezone, s.nightSleep, this.morning(), kvGet(this.db, NIGHT_KEY) ?? null),
     }, { sleepyAt: this.cfg.limits.sleepyAtTokens, mustSleepAt: this.cfg.limits.mustSleepAtTokens, idleMinutes: this.cfg.limits.idleMinutesBeforeSleep });
+    // sleeping thinks with the login (the night's organizing; a nap wakes her after): while it is lost, not started (the night
+    // would fail through and count as slept). Back before morning, the next tick starts the night; after, the next night
+    // takes the day too
+    if (d.sleepNow && this.stuck) {
+      if (this.nightPutOff !== nightOf(now, s.timezone)) this.log.info("sleep put off: she is stuck", { kind: d.kind, on: this.stuck.code });
+      this.nightPutOff = nightOf(now, s.timezone);
+      return;
+    }
     if (d.sleepNow) {
       await this.sleep(d.reason, d.kind);
       return;
@@ -4584,6 +5387,9 @@ export class Brain {
 
     // 排出来的专注：夜里也照开（明确排了的就是要做）
     for (const item of this.schedule.takeDue(now, "focus")) this.startWork(item.text, item.minutes ?? s.focusMinutes);
+
+    // the evening reflection before the night's sleep (schedule.reflect): a stretch of focus, once a night
+    if (await this.reflectIfDue(now)) return;
 
     // 夜里放空：到早上前不漫想、不开固定专注，她排的提醒也留到早上；消息和感官事件不走这里，照常送到
     if (this.nightRest(now)) return;
@@ -4686,6 +5492,9 @@ export class Brain {
       focusUntil: ((u) => (u ? new Date(u).toLocaleString(dateLocale(), { timeZone: this.cfg.schedule.timezone }) : null))(this.focusUntil()),
       turning: this.turning,
       frontIdle: this.frontIdle(),
+      frontBetween: this.frontBetween(),
+      claudeAuth: this.stuck?.kind === "login" ? { failing: true, since: this.stuck.since, turns: this.stuck.turns, held: this.stuckHeld.length, told: this.stuck.told } : { failing: false },
+      thinking: this.stuck ? { failing: true, kind: this.stuck.kind, code: this.stuck.code, since: this.stuck.since, turns: this.stuck.turns, held: this.stuckHeld.length, told: this.stuck.told, ...(this.stuck.page ? { page: true } : {}) } : { failing: false },
       nightRest: this.nightRest(),
       regions: [...this.regions.values()].map((r) => ({ id: r.id, open: r.open, busy: r.busy, contextTokens: r.usage.contextTokens, generation: r.generation, sessionId: r.sessionId })),
       todos: this.thalamus.pendingTodos(),
@@ -4764,6 +5573,231 @@ export class Brain {
 
   /** 起来以后最早 20 轮的成败 */
   turnOutcomes(): Array<{ ok: boolean; error?: string }> { return this.turnLog; }
+
+  // ---------- the phone line (#0099) ----------
+  /** The phone line (hh speech says to it, polls it, hangs it up); null with speech.enabled off */
+  speechLine(): SpeechLine | null { return this.speech; }
+
+  /** Tell main from the phone line: after main's turn, or (urgent) its own conversation that interrupts after HOLD_MAX_MS; asleep: a reminder */
+  private toMain(text: string, urgent: boolean): boolean {
+    if (this.stuck || this.turn || this.sleeping || this.alertness === "asleep") { this.remind(text); return false; }
+    if (urgent) this.wakeMain(text, { urgent: this.cfg.names.owner, conv: `voice:${this.cfg.names.owner}`, cause: "speech" }); else this.wakeMainSoon(text, "speech");
+    return true;
+  }
+
+  private speechLedger() {
+    return kvLedger({ get: () => kvGet(this.db, SPEECH_SPEND_KEY), set: (v) => kvSet(this.db, SPEECH_SPEND_KEY, v), dayOf: (at) => localDay(at, this.cfg.schedule.timezone), now: this.now });
+  }
+
+  private makeSpeech(): SpeechLine {
+    const toMain = (text: string, urgent: boolean): boolean => this.toMain(text, urgent);
+    return new SpeechLine({
+      cfg: () => speechCfg(this.cfg), region: () => this.region("speech"), model: () => this.modelOf(this.region("speech").spec), owner: () => this.cfg.names.owner,
+      record: (kind, text, meta) => { this.record(kind === "input" ? "外界" : "speech", kind, text, meta); },
+      handOff: (what, why, urgent, meta) => { this.record("speech", "note", B.speech.handOffNote(what, why), { handoff: true, urgent, ...meta }); return toMain(B.speech.handOffWake(what, why, this.cfg.names.owner), urgent); },
+      callEnded: () => { void this.fastRegion?.close().catch(() => {}); this.fastRegion = null; toMain(B.speech.callEndedWake, false); },
+      whatsapp: (text) => this.ownerWhatsApp(text, this.send),
+      ledger: this.speechLedger(),
+      prefixTokens: () => estimateTokens(this.prefix), tokensFrom: (seq) => this.central.since(seq - 1).reduce((n, e) => n + e.tokens, 0),
+      now: this.now, later: (fn, ms) => { this.later(fn, ms); }, log: this.log.child("speech"),
+      callRegion: (o) => this.fastCall(o.who),
+      // #0165: main's messages sent since a point of its record (not those to the call itself: they come as reports)
+      mainDid: (after) => {
+        const upTo = this.central.lastSeq();
+        if (after === null) return { upTo, lines: [] };
+        const lines = this.central.since(after).filter((e) => e.src === "main" && e.kind === "note" && e.meta?.sent === true && e.meta.to !== this.cfg.names.owner).map((e) => e.text);
+        return { upTo, lines };
+      },
+    });
+  }
+
+  // ---------- the phone line's recipes (#0152) ----------
+  /** What the next call is armed to run on (hh speech call --recipe/--goal); taken once, by the call that opens, within two minutes */
+  private armedRecipe: { recipe: Recipe; goal?: string; facts?: string; made?: string; until: number } | null = null;
+  /** The fast call's own region, closed when the call is over */
+  private fastRegion: Region | null = null;
+
+  private fastParts(goal: string | undefined, facts: string | undefined, made: string | undefined, who?: Who): { asm: ReturnType<typeof assembleFast>; standing: boolean } | { error: string } {
+    const sc = speechCfg(this.cfg), F = B.speech.fast;
+    const persona = readPersona(this.cfg.stateDir, sc.fast);
+    if (!persona) return { error: F.noPersona + sc.fast.personaFile };
+    const standing = readStanding(this.cfg.stateDir, sc.fast);
+    const tz = this.cfg.schedule.timezone;
+    // #0165 (review0165): the call is with someone else: the handbook names them; the brief is only the call's goal and facts (none of
+    // the owner's standing or made brief: they are written from her memory, for him) and says who it is
+    const other = who && !who.owner ? who.name : null;
+    const clock = new Date(this.now()).toLocaleTimeString("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hour12: false });
+    const brief0 = other ? [F.nowLine(clock), goal ? F.goalHead(goal) : "", facts?.trim() ? `${F.factsHead}\n${facts.trim()}` : ""].filter(Boolean).join("\n\n") : briefFor({ clock, goal, facts, made, standing, now: this.now(), staleMs: sc.fast.staleMs, at: (ms) => new Date(ms).toLocaleString("sv-SE", { timeZone: tz, dateStyle: "short", timeStyle: "short" }) });
+    const brief = other ? `${F.otherNote(other, this.cfg.names.owner)}\n\n${brief0}` : brief0;
+    const hide = [this.ownerNumber()].filter((x): x is string => !!x);
+    const manual = other ? F.manual.replaceAll(this.cfg.names.owner, other) : F.manual;   // the pack's words come with the owner's name filled in
+    return { asm: assembleFast({ manual, persona, brief }, { budgetTokens: sc.fast.budgetTokens, hide }), standing: standing !== null };
+  }
+
+  /** Asked by the line when a call opens: the fast recipe's region, or null (the line's own, as it has always been) */
+  private fastCall(who?: Who): import("./speech/line.ts").CallContext | null {
+    const armed = this.armedRecipe && this.armedRecipe.until > this.now() ? this.armedRecipe : null;
+    this.armedRecipe = null;
+    const recipe = armed?.recipe ?? speechCfg(this.cfg).recipe;
+    if (recipe !== "fast") return null;
+    const parts = this.fastParts(armed?.goal, armed?.facts, armed?.made, who);
+    if ("error" in parts) { this.log.warn("speech: fast recipe not run, the call runs on the full one", { why: parts.error }); return null; }
+    const { asm } = parts;
+    void this.fastRegion?.close().catch(() => {});
+    const region = this.makeFastRegion(asm.prefix, asm.tail, who?.owner === false);
+    this.fastRegion = region;
+    this.log.info("speech fast", { tokens: asm.tokens, trimmed: asm.trimmed, goal: armed?.goal !== undefined, made: armed?.made !== undefined, standing: parts.standing });
+    return { region, recipe: "fast", prefixTokens: asm.tokens, reasons: FAST_REASONS };
+  }
+
+  /** A region over a short context: its prefix is the handbook and the persona, its opening is the brief; its own empty central, so nothing of main's goes in; the tools are the speech region's */
+  private makeFastRegion(prefix: string, brief: string, noHandOff = false): Region {
+    const base = this.region("speech").spec;
+    const { introFromMain: _ifm, ...rest } = base;
+    const spec: RegionSpec = { ...rest, roleText: brief, introInSystem: true };
+    const fallbackModel = this.fallbackOf(spec);
+    const provider = providerOf(this.cfg, spec.role);
+    const kernel = this.kernelSeam();
+    return new Region(spec, {
+      driver: this.speechDriver ?? this.driver, central: new CentralMemory(openDb(":memory:"), this.now), labeler: () => "",
+      render: { maxItemChars: this.cfg.limits.maxItemChars, timezone: this.cfg.schedule.timezone },
+      model: this.modelOf(spec), ...(fallbackModel ? { fallbackModel } : {}),
+      cwd: this.cfg.workspace, permissionMode: this.cfg.kernel.permissionMode,
+      env: provider ? { ...kernel.env, ...providerEnv(provider.name, provider.provider, this.cfg.stateDir) } : kernel.env,
+      // #0165: with someone not the owner, nothing that reaches her memory or main: no hand_off, no recall
+      tools: this.regionTools(spec, undefined, FAST_REASONS, noHandOff).filter((t) => !noHandOff || t.name !== "recall"),
+      prefix: () => prefix, tailTokens: 0,
+      spokenCount: () => this.speech?.spokenCount() ?? 0,
+      now: this.now, onEvent: (r, ev) => this.onRegionEvent(r, ev),
+      guard: (tool: string, input: unknown) => this.retiredFileGuard(tool, input, spec.role),
+      log: this.log.child("region"),
+    });
+  }
+
+  /**
+   * Arm the next call's recipe (hh speech call --recipe fast [--goal …] [--facts …]). dry: only what the mouth would be given.
+   * A goal starts the brief being written now (a model call; it runs while the phone rings): a call that opens before it is done uses the standing brief
+   */
+  armRecipe(o: { recipe: unknown; goal?: string; facts?: string; dry?: boolean; to?: string }): { ok: true; dry?: string } | { ok: false; error: string } {
+    const F = B.speech.fast;
+    if (!this.speech) return { ok: false, error: B.speech.off };
+    if (!isRecipe(o.recipe)) return { ok: false, error: F.badRecipe };
+    if (o.recipe === "full" && o.goal !== undefined) return { ok: false, error: F.goalNeedsFast };
+    if (o.recipe === "full") { if (!o.dry) this.armedRecipe = { recipe: "full", until: this.now() + RUNNER_ARM_MS }; return { ok: true }; }
+    const parts = this.fastParts(o.goal, o.facts, undefined);
+    if ("error" in parts) return { ok: false, error: parts.error };
+    if (o.dry) return { ok: true, dry: [F.dryHead(parts.asm.tokens), parts.asm.prefix, "—", parts.asm.tail].join("\n\n") };
+    const armed: NonNullable<Brain["armedRecipe"]> = { recipe: "fast", ...(o.goal !== undefined ? { goal: o.goal } : {}), ...(o.facts !== undefined ? { facts: o.facts } : {}), until: this.now() + RUNNER_ARM_MS };
+    this.armedRecipe = armed;
+    if (o.goal !== undefined) {
+      const who = o.to ? this.whoIsNumber(o.to) : null;   // #0165: a call to someone else is given no brief made from her memory
+      if (who && !who.owner) return { ok: true };
+      void this.makeBrief(o.goal).then((text) => {
+        try { writeLastBrief(this.cfg.stateDir, speechCfg(this.cfg).fast, text); } catch { /* only kept to read later */ }
+        if (this.armedRecipe === armed) armed.made = text; else this.log.info("speech brief: made after the call opened, not used");
+      })
+        .catch((e: unknown) => { this.log.warn("speech brief: not made, the standing one is used", { error: String(e).slice(0, 200) }); });
+    }
+    return { ok: true };
+  }
+
+  /** A brief written by a model out of the end of the main prefix (her recent memory); with a goal it is for that call */
+  async makeBrief(goal?: string): Promise<string> {
+    const sc = speechCfg(this.cfg);
+    if (!this.briefClient) throw new Error(B.speech.fast.noClient);
+    const model = sc.fast.briefModel === "sonnet" ? this.cfg.models.sonnet : this.cfg.models.haiku;
+    const source = briefSource(this.prefix, { maxChars: 45_000, behind: B.forms.speech.briefBehind });
+    this.log.info("speech brief: material", { chars: source.text.length, dropped: source.dropped });
+    const text = await writeBrief({ client: this.briefClient(), model, owner: this.cfg.names.owner, ...(goal !== undefined ? { goal } : {}), material: source.text, maxChars: sc.fast.briefChars });
+    const hide = [this.ownerNumber()].filter((x): x is string => !!x);
+    return assembleFast({ manual: "", persona: "", brief: text }, { budgetTokens: sc.fast.budgetTokens, hide }).tail;
+  }
+
+  /** hh speech brief: only the text (not saved), or --refresh: the standing brief is made again and saved */
+  async briefNow(o: { goal?: string; refresh?: boolean }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+    if (!this.speech) return { ok: false, error: B.speech.off };
+    try {
+      const text = await this.makeBrief(o.refresh ? undefined : o.goal);
+      if (o.refresh) { const f = writeStanding(this.cfg.stateDir, speechCfg(this.cfg).fast, text); return { ok: true, text: B.speech.fast.refreshed(f, estimateTokens(text)) }; }
+      return { ok: true, text };
+    } catch (e) { return { ok: false, error: String(e instanceof Error ? e.message : e) }; }
+  }
+
+  // ---------- the runner's call (#0136) ----------
+  private runner: { line: SpeechLine; until: number; taken: boolean } | null = null;
+
+  /** The owner's number as the people list has it: the one number a runner may call in step 1 */
+  private ownerNumber(): string | null {
+    const people = this.currentPeople();
+    return ownersOf(people.registry).map((k) => people.targetFor(k, "whatsapp")).find(Boolean) ?? null;
+  }
+
+  /**
+   * Check a task card and (unless dry: then only what the mouth would be given is returned) arm it for the call about to be dialled
+   * (good for 2 minutes, taken once, by the voice server when the dialled call connects). The card's number must be the owner's
+   */
+  armRunner(raw: unknown, o: { dry?: boolean } = {}): { ok: true; to: string; dry?: string } | { ok: false; error: string } {
+    if (!this.speech) return { ok: false, error: B.speech.off };
+    const owner = this.ownerNumber();
+    const p = parseCard(raw, owner);
+    if (!p.ok) return p;
+    if (o.dry) return { ok: true, to: p.card.to.number, dry: runnerDry(p.card) };
+    if (this.runner?.line.inCall) return { ok: false, error: B.speech.phone.inCall };
+    const spec = this.region("speech").spec, fallbackModel = this.fallbackOf(spec);
+    let mine: SpeechLine | null = null;
+    mine = makeRunnerLine(p.card, {
+      cfg: () => speechCfg(this.cfg), driver: this.speechDriver ?? this.driver, spec, model: this.modelOf(spec), ...(fallbackModel ? { fallbackModel } : {}),
+      region: { cwd: this.cfg.workspace, permissionMode: this.cfg.kernel.permissionMode, render: { maxItemChars: this.cfg.limits.maxItemChars, timezone: this.cfg.schedule.timezone } },
+      ledger: this.speechLedger(), record: (kind, text, meta) => { this.record("runner", kind, text, meta); }, tell: (text) => { this.toMain(text, false); },
+      owner: () => this.cfg.names.owner, ownerNumber: owner!, now: this.now, later: (fn, ms) => { this.later(fn, ms); }, log: this.log.child("speech"),
+      closed: () => { if (this.runner?.line === mine) this.runner = null; },
+    });
+    this.runner = { line: mine, until: this.now() + RUNNER_ARM_MS, taken: false };
+    return { ok: true, to: p.card.to.number };
+  }
+
+  /** #0165: who a phone number is: the person on her list it belongs to (the owner or not), else an unknown number (last four digits) */
+  whoIsNumber(number: string): Who {
+    const p = personOfTarget(this.currentPeople(), number);
+    const last4 = number.replace(/\D/g, "").slice(-4);
+    if (p) return { name: p.name, owner: p.privacy === "owner", via: "list", last4 };
+    // review0165: a number on speech.voice.phone.allow that her list does not know is the owner's, as every allowed number was before
+    // (the list may simply not have it yet); the line says so in the log
+    const tail = (x: string): string => x.replace(/\D/g, "").slice(-9);
+    if ((speechCfg(this.cfg).voice.phone?.allow ?? []).some((a) => tail(a) === tail(number))) return { name: this.cfg.names.owner, owner: true, via: "allow", last4 };
+    return { name: B.speech.phone.unknownCaller(last4), owner: false, via: "unknown", last4 };
+  }
+
+  /** #0165: the words the phone's speech-to-text is told to listen for: the config's own, and the names on her list with their other names */
+  phoneKeyterms(extra: readonly string[]): string[] {
+    const out = new Set(extra.map((x) => x.trim()).filter(Boolean));
+    for (const v of Object.values(this.currentPeople().registry)) {
+      if (!v || typeof v !== "object") continue;
+      const e = v as { name?: unknown; aliases?: unknown };
+      for (const n of [e.name, ...(Array.isArray(e.aliases) ? e.aliases : [])]) if (typeof n === "string" && n.trim() && !/\d{5}/.test(n)) out.add(n.trim());
+    }
+    return [...out].filter((x) => x.length <= 50).slice(0, 100);
+  }
+
+  /** The armed or live runner's line (null when none) */
+  runnerLine(): SpeechLine | null { return this.runner?.line ?? null; }
+  /** The voice server, when the call she dialled connects: the armed line, once, within its 2 minutes */
+  takeRunner(): SpeechLine | null {
+    const r = this.runner;
+    if (!r || r.taken || r.until <= this.now()) return null;
+    r.taken = true;
+    return r.line;
+  }
+  /** Armed but not taken (the dial failed, was not answered, was stopped): forgotten */
+  disarmRunner(): void { if (this.runner && !this.runner.taken) this.runner = null; this.armedRecipe = null; }
+
+  /** What was meant for the call, once it is over: the same words to the owner on WhatsApp */
+  private async ownerWhatsApp(text: string, send: Send): Promise<{ ok: boolean; out: string }> {
+    const people = this.currentPeople(), target = ownersOf(people.registry).map((k) => people.targetFor(k, "whatsapp")).find(Boolean);
+    if (!target) return { ok: false, out: B.speech.noFallback };
+    const r = await send({ channel: "whatsapp", target, text });
+    return { ...r, out: r.ok ? B.speech.fellBack(r.out) : r.out };
+  }
 
   /** 测试和控制面板用：直接叫醒某个脑区 */
   wakeRegion(id: string, text: string): void {

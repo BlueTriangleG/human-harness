@@ -499,7 +499,7 @@ test("this computer: a role as its console's summary tells it, and only that; no
   const e = { id: "jarvis", name: "jarvis", account: "ada", port: 57929 };
   const v = await roleView(e, async (u) => { asked.push(new URL(u).pathname); return { up: true, alertness: "awake", busy: true, quota: 47, load: "tight", today: { stops: 1, refusals: 0, blocks: 2 } }; });
   assert.deepEqual(asked, ["/api/summary"], "never another console's own reads: those are its owner's");
-  assert.deepEqual({ ...v }, { ...e, up: true, alertness: "awake", nightRest: false, focus: false, busy: true, quota: 47, load: "tight", today: { stops: 1, refusals: 0, blocks: 2 }, rulesErrors: 0 });
+  assert.deepEqual({ ...v }, { ...e, up: true, alertness: "awake", nightRest: false, focus: false, busy: true, quota: 47, load: "tight", today: { stops: 1, refusals: 0, blocks: 2 }, rulesErrors: 0, signedOut: false, needsYou: 0 });
   assert.equal((await roleView(e, async () => { throw new Error("ECONNREFUSED"); })).up, false);
 });
 
@@ -509,7 +509,7 @@ test("this computer: another console's summary cannot rename its role, move its 
     id: "jarvis", name: "贾维斯", account: "ada", port: 57929, lang: "en", up: "yes", alertness: "说点什么", focus: 1, busy: true,
     quota: "47", load: "<b>", today: { stops: -1, refusals: 2.5, blocks: "3" }, rulesErrors: Infinity, extra: "x",
   }));
-  assert.deepEqual({ ...v }, { ...e, up: false, alertness: null, nightRest: false, focus: false, busy: true, quota: null, load: null, today: { stops: 0, refusals: 0, blocks: 0 }, rulesErrors: 0 });
+  assert.deepEqual({ ...v }, { ...e, up: false, alertness: null, nightRest: false, focus: false, busy: true, quota: null, load: null, today: { stops: 0, refusals: 0, blocks: 0 }, rulesErrors: 0, signedOut: false, needsYou: 0 });
 });
 
 test("summary: how the role is, never what about — no topic, no words, no name, whatever its status holds", () => {
@@ -517,7 +517,8 @@ test("summary: how the role is, never what about — no topic, no words, no name
   const st = { ok: true, status: { alertness: "awake", focusSlot: { why: "剪祥子" }, regions: [{ id: "main", busy: true }], claims: [{ topic: "整理笔记", owner: "main" }], quotaUsed: { sevenDay: 47 }, rulesErrors: [{ rule: "r", error: "x" }], lastFrom: "阿树", lastText: "在吗" } };
   const inc = { tz: "Australia/Melbourne", hours: [{ day: "2026-11-17", stops: 1, refusals: 0, blocks: 2, what: "阿树的私信" }, { day: "2026-11-16", stops: 5, refusals: 5, blocks: 5 }] };
   const s = summaryOf(st, inc, { level: "tight", why: ["swap 37 GB"], mine_top: [["ffmpeg", 47000]] }, NOW);
-  assert.deepEqual(s, { up: true, alertness: "awake", nightRest: false, focus: true, busy: true, quota: 47, load: "tight", today: { stops: 1, refusals: 0, blocks: 2 }, rulesErrors: 1 });
+  assert.deepEqual(s, { up: true, alertness: "awake", nightRest: false, focus: true, busy: true, quota: 47, load: "tight", today: { stops: 1, refusals: 0, blocks: 2 }, rulesErrors: 1, signedOut: false, needsYou: 0 });
+  assert.equal(summaryOf({ ok: true, status: { claudeAuth: { failing: true, since: 1, turns: 2 } } }, null, null, NOW).signedOut, true, "turns refused for the login: signed out");
   for (const word of ["剪祥子", "整理笔记", "阿树", "在吗", "私信", "swap", "ffmpeg", "main"]) assert.ok(!JSON.stringify(s).includes(word), word);
   assert.equal(summaryOf({ ok: false, error: "hhd 没有回应" }, null, null, NOW).up, false);
 });
@@ -534,7 +535,7 @@ test("console reads: every /api/ read takes the owner's token as the writes do; 
     assert.equal((await call(port, "GET", "/api/load", { "x-hh-owner": TOKEN })).status, 200);
     const sum = await call(port, "GET", "/api/summary", {});
     assert.equal(sum.status, 200);
-    assert.deepEqual(Object.keys(sum.body).sort(), ["alertness", "busy", "focus", "load", "nightRest", "quota", "rulesErrors", "today", "up"]);
+    assert.deepEqual(Object.keys(sum.body).sort(), ["alertness", "busy", "focus", "load", "needsYou", "nightRest", "quota", "rulesErrors", "signedOut", "today", "up"]);
     assert.equal((await call(port, "GET", "/api/pair/status", {})).status, 200);
     assert.equal((await call(port, "GET", "/", {})).status, 200, "the page itself: it shows how to pair");
   });

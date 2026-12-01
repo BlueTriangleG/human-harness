@@ -3,5 +3,6 @@
 import { M } from "../../src/lang/index.ts";
 import type { ExamQuestion } from "../../src/memory/events/exam.ts";
 
+export const speakerByName = (name: string): string => M.situation.speakerByName(name);
 export const examRole = (): string => M.exam.role;
 export const examQuestion = (q: ExamQuestion): string => M.exam.question(q.q);

@@ -115,8 +115,13 @@ export interface LaunchDeps {
   /** The user's LaunchAgents directory */
   dir: string;
   uid: number;
-  launchctl(args: readonly string[]): Promise<Result>;
+  launchctl(args: readonly string[]): Promise<Result & { stdout?: string }>;
+  /** how long uninstall waits for the job's process to exit (default 15 s) */
+  waitMs?: number;
 }
+
+/** whether a process is still there (another account's too) */
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as { code?: string }).code === "EPERM"; } };
 
 /** launchd as this user really has it */
 export const launchDeps = (): LaunchDeps => ({
@@ -141,11 +146,16 @@ export function launchd(d: LaunchDeps): ServiceManager {
       return out;
     },
     uninstall: async (label) => {
+      // bootout returns while the job's process may still be writing its last lines (hhd's "brain stopped" landed in a
+      // folder hh remove had just deleted): its pid first, and the job is gone once that has exited (up to 15 s; running: not)
+      const pid = Number(/\bpid = (\d+)/.exec((await d.launchctl(["print", `gui/${d.uid}/${label}`])).stdout ?? "")?.[1] ?? 0);
       const r = await d.launchctl(["bootout", `gui/${d.uid}/${label}`]);
       const removed = [file(label)].filter((f) => existsSync(f));
       for (const f of removed) rmSync(f, { force: true });
-      return { ...r, removed };
+      for (const until = Date.now() + (d.waitMs ?? 15_000); pid && alive(pid) && Date.now() < until;) await new Promise((res) => setTimeout(res, 100));
+      return { ...r, removed, ...(pid && alive(pid) ? { running: pid } : {}) };
     },
     startCommand: (job) => `launchctl bootstrap gui/${d.uid} ${file(job.label)}`,
+    restartCommand: (label) => `launchctl kickstart -k gui/${d.uid}/${label}`,
   };
 }

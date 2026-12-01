@@ -12,9 +12,12 @@ import { installJobs, REPO } from "../src/services/index.ts";
 import { launchd } from "../src/services/launchd.ts";
 import { loadModules } from "../src/modules/load.ts";
 import { doctor, install } from "../src/modules/doctor.ts";
-import { B } from "../src/lang/index.ts";
+import { B, fromPack } from "../src/lang/index.ts";
 import { testConfig } from "./helpers.ts";
 import { tmpDir } from "./tmp.ts";
+
+// what channelCheck says is in the language it is shown in; these read the English
+const EN = fromPack("en", (p) => p.brain.modules.channel);
 
 const OPENID = "AAAAAAAAAAAAAAAAAAAAAAAAAAAA0000";
 /** A role in fresh directories with the qq module on, its labels its own */
@@ -68,7 +71,7 @@ test("hh modules install with a bridge module on: no job before the channel is s
     const before = tmpDir("hh-agents-"), ran: string[] = [];
     const first = await install(cfg, mods, { run: run(ran), services: launch(before, []) });
     assert.ok(!existsSync(join(before, "ai.hh.aqing.bridge.qqbot.plist")), "the channel is not set up: nothing to keep running");
-    assert.ok(ran.some((r) => r === `npm ci --ignore-scripts --omit=dev --no-audit --no-fund @${join(REPO, "bridge", "qq")}`), ran.join("\n"));
+    assert.ok(ran.some((r) => r === `npm ci --ignore-scripts --omit=dev --no-audit --no-fund --no-update-notifier @${join(REPO, "bridge", "qq")}`), ran.join("\n"));
     assert.ok(first.lines.includes(B.modules.npmDone("qq")), first.lines.join("\n"));
     mkdirSync(join(cfg.stateDir, "channels"), { recursive: true });
     writeFileSync(bridgeFile(cfg.stateDir, "qqbot"), "{}", { mode: 0o600 });
@@ -98,7 +101,7 @@ test("a bridge module's check: what the channel still lacks, most basic first", 
   const app = BRIDGE_APPS.qq!;
   const deps = (status: BridgeStatus | null, owners: string[] = []) =>
     ({ status: async () => status, ownerIds: () => ({ qqbot: owners }) });
-  const texts = async (c: typeof cfg, d: ReturnType<typeof deps>) => (await channelCheck(c, "qqbot", app, d)).map((i) => `${i.status}: ${i.text.split(":")[0]!.split(" (")[0]}`);
+  const texts = async (c: typeof cfg, d: ReturnType<typeof deps>) => (await channelCheck(c, "qqbot", app, d, EN)).map((i) => `${i.status}: ${i.text.split(":")[0]!.split(" (")[0]}`);
   assert.deepEqual(await texts(cfg, deps(null)), ["setup: channel qqbot is not set up"]);
   mkdirSync(join(cfg.stateDir, "channels"), { recursive: true });
   const file = bridgeFile(cfg.stateDir, "qqbot");
@@ -117,11 +120,11 @@ test("a bridge module's check: what the channel still lacks, most basic first", 
   const up = { connected: true, since: "x", inbox: 2, direct: 0, waiting: 0, ownerIn: [], lastOut: null };
   assert.deepEqual(await texts(on, deps({ ...up, connected: false, down: "bad credentials" }, [OPENID])), ["setup: the qqbot bridge cannot connect by itself"]);
   assert.deepEqual(await texts(on, deps({ ...up, connected: false }, [OPENID])), ["broken: the qqbot bridge is running but not connected"]);
-  assert.deepEqual(await channelCheck(on, "qqbot", app, deps(up, [OPENID])), [{ status: "ok", text: "qqbot: connected, 2 waiting in the inbox" }]);
+  assert.deepEqual(await channelCheck(on, "qqbot", app, deps(up, [OPENID]), EN), [{ status: "ok", text: "qqbot: connected, 2 waiting in the inbox" }]);
   // the owner known only by a phone number is not known on QQ; and through the module, hh modules doctor says the same
   writeFileSync(join(cfg.workspace, "memory/people/registry.json"), JSON.stringify({ 阿青: { privacy: "owner", senders: ["+6155500010"] } }));
   assert.deepEqual(await texts(on, deps(up, [OPENID])), ["setup: the owner has no sender id for qqbot in the people list"]);
-  const report = (await doctor(on, await loadModules(on), "qq"))[0]!;
+  const report = (await doctor(on, await loadModules(on), "qq", { lang: "en" }))[0]!;
   assert.ok(report.items.some((i) => i.status === "broken" && i.text.startsWith("the qqbot bridge does not answer")), JSON.stringify(report.items));
 });
 
@@ -205,7 +208,7 @@ test("hh channels link whatsapp: the code is shown once, the login lands in <sta
   assert.deepEqual(readdirSync(join(cfg.stateDir, "channels", kept[0]!)).sort(), ["ai.hh.aqing.bridge.whatsapp.plist", "whatsapp.auth", "whatsapp.json"]);
   assert.ok(existsSync(join(cfg.stateDir, "channels", kept[0]!, "whatsapp.auth", "creds.json")));
   assert.ok(lines.some((l) => l.startsWith("stopped and unloaded ai.hh.aqing.bridge.whatsapp")));
-  const check = await channelCheck({ ...cfg, channels: {} }, "whatsapp", wapp, { status: async () => null, ownerIds: () => ({}) });
+  const check = await channelCheck({ ...cfg, channels: {} }, "whatsapp", wapp, { status: async () => null, ownerIds: () => ({}) }, EN);
   assert.deepEqual(check.map((i) => i.status), ["setup"]);
   assert.match(check[0]!.text, /^channel whatsapp is not set up/);
   await assert.rejects(removeChannel(cfg, configFile, "whatsapp", launchd({ dir: agents, uid: 501, launchctl: async () => ({ code: 0, stderr: "" }) })), /is not a channel of this role/);

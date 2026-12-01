@@ -22,6 +22,6 @@ export default defineModule({
     const r = await m.run("scripts/load.py", ["json"], { timeoutMs: 20_000 });
     if (r.code !== 0 || r.timedOut) return [{ status: "broken", text: (r.stderr.trim() || r.stdout.trim()).split("\n").slice(-3).join("\n") }];
     const s = JSON.parse(r.stdout) as { level: string; headroom_mb: number };
-    return [{ status: "ok", text: `level ${s.level}, headroom ${s.headroom_mb} MB` }];
+    return [{ status: "ok", text: m.text("level", { level: s.level, mb: s.headroom_mb }) }];
   },
 });

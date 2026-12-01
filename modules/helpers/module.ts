@@ -39,7 +39,8 @@ export default defineModule({
     const r = await m.run("scripts/cc.py", ["ls"], { timeoutMs: 20_000 });
     if (r.code !== 0 || r.timedOut) return [{ status: "broken", text: (r.stderr.trim() || r.stdout.trim()).split("\n").slice(-3).join("\n") }];
     const dir = (await m.run("scripts/cc.py", ["untrusted"], { timeoutMs: 20_000 })).stdout.trim();
-    if (dir) return [{ status: "setup", text: `Claude Code does not trust ${dir} yet, so helpers there run as claude -p (about twice the quota): run claude in it once and accept the prompt` }];
-    return [{ status: "ok", text: r.stdout.trim().split("\n")[0] ?? "" }];
+    if (dir) return [{ status: "setup", text: m.text("untrusted", { dir }) }];
+    // not its first line: that is a helper's session, with what it last said
+    return [{ status: "ok", text: m.text("ok") }];
   },
 });

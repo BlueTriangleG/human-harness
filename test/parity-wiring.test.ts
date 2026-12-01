@@ -15,7 +15,7 @@ const TREE = resolve(fileURLToPath(import.meta.url), "../..");
 /** 钉着的哈希，只在这一处。改之前先照 CHANGED 说的做 */
 const PINNED = {
   /** src/hhd.ts 里 main() 整个函数的源码 */
-  hhdMain: "232c09dea7220fb2b8c5e8454c3539380c972ce859b5407b1d0455abc1f21999",
+  hhdMain: "c83fe9112501f094bd379294f777e4d0a23ccc1c510bdbe492291f1ab723a8e5",   // #0165: startVoiceFor is given who a number is and the names to listen for (the voice is not in the offline world, see world.ts)
   /** src/control.ts 里 handle() 的 relay、sense、tell 三个 case 的源码（按这个先后，中间隔一个换行） */
   controlRelaySenseTell: "03ae0ce77aa1514a64cfbb585cfd3ec5d307fdb00677ea5be85d20fc1f7afd5b",
 };

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileName, newRole, ROLE_MARK } from "../src/new.ts";
@@ -113,6 +113,20 @@ function deps(home: string, answer: string | null, ran: string[]): RemoveDeps {
     tmp: join(home, "tmp"),
   };
 }
+
+test("remove: a job's process still there after its job is unloaded — nothing is deleted, it says which, and the command fails (hhd's last log line once landed in a folder just deleted)", { skip: process.platform !== "darwin" }, async () => {
+  setLang("en");
+  const home = tmpDir("hh-remove-run-");
+  role(home);
+  const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+  try {
+    const d = deps(home, "trial", []);
+    d.services = launchd({ dir: join(home, "Library", "LaunchAgents"), uid: process.getuid!(), waitMs: 300,
+      launchctl: async (args) => ({ code: 0, stderr: "", ...(args[0] === "print" && args[1]!.endsWith(".hhd") ? { stdout: `\tpid = ${child.pid}\n` } : {}) }) });
+    await assert.rejects(removeCommand(["trial", "--yes"], d), (e: Error) => e.message.includes(`ai.hh.trial.hhd (pid ${child.pid})`));
+    assert.ok(existsSync(join(home, "HH", "trial")), "nothing deleted");
+  } finally { child.kill(); }
+});
 
 test("remove: a role's jobs stopped, its app, directory, short command, token and session records gone, its grants asked to be cleared; another role's job untouched", { skip: process.platform !== "darwin" }, async () => {
   setLang("en");

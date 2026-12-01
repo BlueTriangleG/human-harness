@@ -79,7 +79,7 @@ body {
   color: var(--ink);
   font: var(--fs-3)/1.6 var(--sans);
   display: grid;
-  grid-template: "top top" auto "nav content" minmax(0, 1fr) / 148px minmax(0, 1fr);
+  grid-template: "bar bar" auto "top top" auto "nav content" minmax(0, 1fr) / 148px minmax(0, 1fr);
   height: 100dvh;
   overflow: hidden;
 }
@@ -156,7 +156,7 @@ button, input { font: inherit; color: inherit; }
 
 /* phone width: the five pages become a bar along the bottom */
 @media (max-width: 720px) {
-  body { grid-template: "top" auto "content" minmax(0, 1fr) "nav" auto / minmax(0, 1fr); }
+  body { grid-template: "bar" auto "top" auto "content" minmax(0, 1fr) "nav" auto / minmax(0, 1fr); }
   #top { padding: 8px 14px; gap: 10px; }
   #top h1 { font-size: var(--fs-4); }
   #demo { display: none; }

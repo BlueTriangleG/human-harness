@@ -17,9 +17,9 @@ import { OpenAIDecisions } from "../src/learning/decisions.ts";
 import { CoverIndex, ItemIndex } from "../src/learning/covers.ts";
 import { listParams, param, paramLog, setParam } from "../src/learning/params.ts";
 import { renderResident } from "../src/learning/shelf.ts";
-import { classifyRecurrences, addSeedCase, caught } from "../src/learning/score.ts";
+import { classifyRecurrences, addSeedCase, caught, coldPages } from "../src/learning/score.ts";
 import { CentralMemory } from "../src/memory/central.ts";
-import { NoteAssociator } from "../src/learning/associate.ts";
+import { COLD_KEY, NoteAssociator } from "../src/learning/associate.ts";
 import type { Judge } from "../src/learning/decisions.ts";
 import type { Embedder } from "../src/memory/events/embed.ts";
 import type { Lesson, Page, Shelf } from "../src/learning/notebook.ts";
@@ -1578,7 +1578,7 @@ async function associator(pages: Page[], o: { cfg?: Partial<LearningCfg>; probs?
   // 这些老测试按 11-04 以前的默认写的（门槛 0.7、粗筛 20/40、通用类全补、条目 12、不照用上次判断；假向量每个话题都一样）：
   // 钉住它们，测的是行为不是默认值；新默认另有测试
   const cfg: LearningCfg = { ...testConfig().learning, enabled: true, inject: true, threshold: 0.7, kWake: 20, kTask: 40, ...o.cfg };
-  for (const [k, v] of [["assoc.threshold", 0.7], ["assoc.itemsK", 12], ["assoc.generalExtra", 30], ["assoc.reuseCos", 1], ["assoc.fullTextAt", 0.5], ["strength.dailyMax", 0]] as const) setParam(db, k, v, { why: "老测试", by: "t", now: 0 });
+  for (const [k, v] of [["assoc.threshold", 0.7], ["assoc.itemsK", 12], ["assoc.generalExtra", 30], ["assoc.reuseCos", 1], ["assoc.fullTextAt", 0.5], ["strength.dailyMax", 0], ["midwork.coverOnly", 1]] as const) setParam(db, k, v, { why: "老测试", by: "t", now: 0 });
   const notes = new NoteAssociator({
     db, cfg, shelf: () => shelf, covers, items, judge,
     vec: (q, timeoutMs) => { vecCalls.push({ q, timeoutMs }); return vecImpl(q); },
@@ -1649,6 +1649,76 @@ test("联想：过门槛的按概率取前 3，挂载文字照抄", async () => 
   await a.notes.associate("长".repeat(800), { region: "side-2", binding: "goals" });
   assert.equal(a.rows().at(-1)!.topic, "长".repeat(500));
   assert.deepEqual(a.notes.mountedSince("main", 0), ["0002", "0004", "0001"], "别的脑区挂的不算");
+});
+
+test("联想：开工时在开工本里判一张开工页固定挂最前，后面跟它 ref 线连着的页的封面（#0116）", async () => {
+  const kg = (n: number, name: string) => cp(n, { category: "通用", general: true, book: "kaigong", rel: `通用/kaigong/${name}.md`, title: name, brief: `${name}开工` });
+  const at = (n: number, rel: string) => cp(n, { category: rel.split("/")[0]!, book: rel.split("/")[1]!, rel, title: rel.split("/")[2]!.replace(/\.md$/, ""), brief: `简介${n}` });
+  const pages = [
+    cp(1), cp(2), kg(10, "做视频"), kg(11, "选题"), kg(12, "图谱"),
+    at(20, "做视频/video/追热点.md"), at(21, "通用/basics/查到底.md"), at(22, "做视频/voice/配音.md"),
+  ];
+  // 开工页里的写法：「本/页」、反引号里的全路径、解析不到的、已经按门槛挂上的两页（选题、p1）
+  const files = {
+    "通用/kaigong/做视频.md": [
+      "# 开工：做一条B站视频",
+      "| S1 | kaigong/选题.md；video/追热点.md |",
+      "| S3 | `skills/通用/basics/查到底.md`；video/不存在.md |",
+      "| S7 | voice/配音.md |",
+      "- 另见 做事/本/p1.md",
+    ].join("\n"),
+  };
+  // 图谱概率最高也不当开工页；选题是开工本里没挑中的，照旧按门槛挂
+  const probs = { "0001": 0.9, "0010": 0.95, "0011": 0.8, "0012": 0.99 };
+  const a = await associator(pages, { probs, files });
+  const r = await a.notes.associate("写滴滴那期口播", { region: "main", binding: "on_it", taskId: 3 });
+  assert.equal(r.skipped, undefined);
+  assert.deepEqual(r.pages, [
+    { id: "0010", p: 0.95, pinned: true },
+    { id: "0020", p: 0, linked: true }, { id: "0021", p: 0, linked: true }, { id: "0022", p: 0, linked: true },
+    { id: "0012", p: 0.99 }, { id: "0001", p: 0.9 }, { id: "0011", p: 0.8 },
+  ], "开工页最前、不占 maxPages 的名额；相连页只列一次、解析不到的不猜");
+  assert.equal(r.text, [
+    "开工页（这件事从这张开工页起步，整页读完再动手）：",
+    "· kaigong · 做视频：做视频开工（skills/通用/kaigong/做视频.md）",
+    "开工页里列着要读的页（先看封面，按它的步骤翻）：",
+    "· video · 追热点：简介20（skills/做视频/video/追热点.md）",
+    "· basics · 查到底：简介21（skills/通用/basics/查到底.md）",
+    "· voice · 配音：简介22（skills/做视频/voice/配音.md）",
+    "这件事以前做过类似的，动手前先翻开这几页（联想不一定准，翻开核一下）：",
+    "· kaigong · 图谱：图谱开工（skills/通用/kaigong/图谱.md）",
+    "· 本 · p1：简介1（skills/做事/本/p1.md）",
+    "· kaigong · 选题：选题开工（skills/通用/kaigong/选题.md）",
+  ].join("\n"));
+  assert.equal(a.calls.length, 1, "开工页的题和别的页一起问，只问一次");
+  assert.deepEqual(JSON.parse(a.rows()[0]!.mounted), r.pages, "记录里分得出 pinned / linked");
+
+  // 表里有 ref 线就按表（不再从原文算）
+  const b = await associator(pages, { probs, files });
+  b.db.prepare("INSERT INTO learn_link (a, b, kind, weight, n, updated) VALUES ('0010', '0022', 'ref', 1, 2, 0), ('0010', '0021', 'ref', 1, 1, 0), ('0010', '0002', 'co', 1, 1, 0)").run();
+  const rb = await b.notes.associate("写滴滴那期口播", { region: "main", binding: "on_it" });
+  assert.deepEqual(rb.pages.filter((p) => p.pinned || p.linked).map((p) => p.id), ["0010", "0022", "0021"], "只认 ref，按次数排");
+
+  // 开工本里没有过门槛的：不挂，其余照旧
+  const c = await associator(pages, { probs: { ...probs, "0010": 0.3, "0011": 0.3 }, files });
+  const rc = await c.notes.associate("写滴滴那期口播", { region: "main", binding: "on_it" });
+  assert.deepEqual(rc.pages, [{ id: "0012", p: 0.99 }, { id: "0001", p: 0.9 }]);
+
+  // 别的时刻不挂开工页
+  const d = await associator(pages, { probs, files });
+  const rd = await d.notes.associate("写滴滴那期口播", { region: "main", binding: "midwork" });
+  assert.ok(!rd.pages.some((p) => p.pinned || p.linked));
+  assert.deepEqual(rd.pages.map((p) => p.id), ["0012", "0010", "0001"]);
+
+  // 开工页挂过：同一个前缀里不再挂（隔 remountTokens 再挂）
+  a.tick(1000);
+  const r2 = await a.notes.associate("写滴滴那期口播，接着改", { region: "main", binding: "on_it" });
+  assert.ok(!r2.pages.some((p) => p.pinned), "挂过的开工页不再钉");
+
+  // 本名从 LearningCfg 读：书架上没有这本就完全照旧
+  const e = await associator(pages, { probs, files, cfg: { kaigongBook: "没有这本" } });
+  const re = await e.notes.associate("写滴滴那期口播", { region: "main", binding: "on_it" });
+  assert.deepEqual(re.pages, [{ id: "0012", p: 0.99 }, { id: "0010", p: 0.95 }, { id: "0001", p: 0.9 }]);
 });
 
 test("联想：只算不挂时文字为空、照样记录", async () => {
@@ -3483,7 +3553,7 @@ test("每周数字：各项按表算", () => {
     const w = weekly(db, { now: SH("2026-11-01"), tz: RTZ, shelf, central: new CentralMemory(db), root });
     assert.deepEqual(w, {
       newLessons: 2, recurMounted: 1, recurUnmounted: 2, corrections: 2,
-      mounts: 4, opened: 3, idleMounts: 1, promoted: 3, estimateRatio: 1.5, replayPassRate: 1,
+      mounts: 4, opened: 3, idleMounts: 1, promoted: 3, estimateRatio: 1.5, replayPassRate: 1, followWorst: [],
     });
     assert.equal(renderWeekly(w, WHO.owner), [
       "# 最近 7 天的学习",
@@ -3495,6 +3565,7 @@ test("每周数字：各项按表算", () => {
       "- 待验证升级成靠谱：3 条",
       "- 估时间的准头：实际是估的 1.5 倍（最近 10 件做完的事）",
       "- 回测通过率：100%（最近一晚）",
+      "- 页挂着还犯 2 天以上（近 30 天）：（没有）",
       "",
     ].join("\n"));
 
@@ -3502,7 +3573,7 @@ test("每周数字：各项按表算", () => {
     const empty = weekly(openDb(":memory:"), { now: SH("2026-11-01"), tz: RTZ, shelf: shelfOf(), central: new CentralMemory(db), root });
     assert.deepEqual(empty, {
       newLessons: 0, recurMounted: 0, recurUnmounted: 0, corrections: 0,
-      mounts: 0, opened: 0, idleMounts: 0, promoted: 0, estimateRatio: null, replayPassRate: null,
+      mounts: 0, opened: 0, idleMounts: 0, promoted: 0, estimateRatio: null, replayPassRate: null, followWorst: [],
     });
     const text = renderWeekly(empty, WHO.owner);
     assert.match(text, /接住率：这几天没挂过/);
@@ -4293,11 +4364,11 @@ test("工作单：常驻不常驻按前缀里真放的算——单子有了，�
   }
 });
 
-test("工作单：空的节写（没有）；十节的标题和顺序照旧", async () => {
+test("工作单：空的节写（没有）；十一节的标题和顺序照旧", async () => {
   const text = await wl(openDb(":memory:"), shelfOf(), { embedder: { async embed() { throw new Error("没有教训，不该去算向量"); } } });
   const titles = [
     "今天挂了没翻的页", "开始做时提过、没翻就做完了", "今天又犯、当时没想起来的", "想起来了还是又犯的", "今天 ada 的纠正",
-    "做成的事", "同一条犯了 3 天以上的", "强度（升降建议）", "删减和降级", "可能重复的",
+    "做成的事", "同一条犯了 3 天以上的", "页挂着还犯的课（近 30 天）", "强度（升降建议）", "删减和降级", "可能重复的",
   ];
   assert.deepEqual([...text.matchAll(/^## (.*)$/gm)].map((m) => m[1]), titles);
   assert.ok(text.startsWith(`# 学习工作单 ${WDAY}\n`));
@@ -4345,13 +4416,13 @@ import { planTuning, nightTune, nightMetrics, TUNER } from "../src/learning/tune
 import type { NightMetrics } from "../src/learning/tuner.ts";
 
 const calm: NightMetrics = { spendUsd: 0.5, dailyUsd: 1, wake: { n: 50, judgeFail: 0.01, p90: 600, limitMs: 1500 }, mounted: 40, opened: 6, perAssoc: 1.2, midworkShare: 0.2, replay: { now: 0.8, prev: 0.8, n: 10 } };
-const cur = { "midwork.everyMin": 5, "midwork.everyTools": 8, "assoc.itemsK": 8, "assoc.threshold": 0.7, "midwork.minMin": 2 };
+const cur = { "midwork.everyMin": 16, "midwork.everyTools": 20, "assoc.itemsK": 8, "assoc.threshold": 0.7, "midwork.minMin": 2 };
 
 test("调参：平常的一天不动；花费快到上限先省干活时联想再少问条目，一晚最多两个", () => {
   assert.deepEqual(planTuning(calm, cur, []), { rollbacks: [], changes: [], held: [] });
   assert.deepEqual(planTuning({ ...calm, spendUsd: 0.01, wake: { ...calm.wake, n: 2 }, mounted: 1 }, cur, []).changes, [], "这一天几乎没联想过：数不够不调");
   const r = planTuning({ ...calm, spendUsd: 0.85, midworkShare: 0.4 }, cur, []);
-  assert.deepEqual(r.changes.map((c) => [c.name, c.value, c.watch]), [["midwork.everyMin", 6, "none"], ["midwork.everyTools", 10, "none"]], "省钱只省干活时联想的次数，不少问条目（sess-4c 11-04）");
+  assert.deepEqual(r.changes.map((c) => [c.name, c.value, c.watch]), [["midwork.everyMin", 17, "none"], ["midwork.everyTools", 22, "none"]], "省钱只省干活时联想的次数，不少问条目（sess-4c 11-04）");
   assert.ok(!planTuning({ ...calm, spendUsd: 0.95, midworkShare: 0.1 }, cur, []).changes.some((c) => c.name === "assoc.itemsK"), "花费再高也不砍条目数");
   // 还慢：第三条也想少问条目，已经在单子上了、也没位置
   assert.equal(planTuning({ ...calm, spendUsd: 0.85, midworkShare: 0.4, wake: { ...calm.wake, judgeFail: 0.2 } }, cur, []).changes.length, 2);
@@ -4360,7 +4431,7 @@ test("调参：平常的一天不动；花费快到上限先省干活时联想�
 test("调参：叫醒时判断慢就少问条目；钱花得少又不慢，干活时联想勤一点；到了上下限不再动", () => {
   assert.deepEqual(planTuning({ ...calm, wake: { ...calm.wake, p90: 1450 } }, cur, []).changes.map((c) => [c.name, c.value]), [["assoc.itemsK", 6]]);
   assert.deepEqual(planTuning({ ...calm, wake: { ...calm.wake, n: 3, p90: 1450 } }, cur, []).changes, [], "叫醒太少不算");
-  assert.deepEqual(planTuning({ ...calm, spendUsd: 0.1 }, cur, []).changes.map((c) => [c.name, c.value]), [["midwork.everyMin", 4]], "条目数在默认上，不往上加");
+  assert.deepEqual(planTuning({ ...calm, spendUsd: 0.1 }, cur, []).changes.map((c) => [c.name, c.value]), [["midwork.everyMin", 15]], "条目数在默认上，不往上加");
   assert.deepEqual(planTuning({ ...calm, spendUsd: 0.1 }, { ...cur, "midwork.everyMin": 2 }, []).changes, [], "到下限了");
   // 条目数往下调过：钱和速度宽裕时往回加，最多回到默认（review a530de7）
   assert.deepEqual(planTuning({ ...calm, spendUsd: 0.1 }, { ...cur, "midwork.everyMin": 2, "assoc.itemsK": 4 }, []).changes.map((c) => [c.name, c.value, c.watch]), [["assoc.itemsK", 6, "spend"]]);
@@ -4455,34 +4526,36 @@ test("调参：夜里量一天的数、按规矩改参数（记 night-tuner）�
   // 同一件事接着做带上的页（carry）不算进挂了几页、翻了几页：不是门槛挑的，又是她上次翻过的（11-05）
   const dbc = openDb(":memory:");
   dbc.prepare("INSERT INTO learn_assoc (at, region, binding, topic, task_id, candidates, mounted, shadow, skipped, ms, tokens) VALUES (?, 'side-1', 'on_it', 't', 1, 1, ?, 0, NULL, 500, 1000)")
-    .run(now - 3600_000, '[{"id":"0001","p":0.95},{"id":"0002","p":0.97,"carry":true}]');
+    .run(now - 3600_000, '[{"id":"0004","p":0.95,"pinned":true},{"id":"0005","p":0,"linked":true},{"id":"0001","p":0.95},{"id":"0002","p":0.97,"carry":true}]');   // 开工页和它连着的页（#0116）也不算
   dbc.prepare("INSERT INTO learn_assoc (at, region, binding, topic, task_id, candidates, mounted, shadow, skipped, ms, tokens) VALUES (?, 'side-2', 'on_it', 't', 2, 1, ?, 0, NULL, 500, 1000)")
     .run(now - 3600_000, '[{"id":"0003","p":0.97,"carry":true}]');
   dbc.prepare("INSERT INTO learn_open (at, region, page_id, book) VALUES (?, 'side-1', '0002', NULL)").run(now - 3600_000 + 5_000);
+  dbc.prepare("INSERT INTO learn_open (at, region, page_id, book) VALUES (?, 'side-1', '0004', NULL)").run(now - 3600_000 + 5_000);
   const mc = nightMetrics(dbc, o);
   assert.deepEqual([mc.mounted, mc.opened, mc.perAssoc], [1, 0, 1]);
   const lines = nightTune(db, o);
   assert.equal(lines[0], "# 调参（夜里）");
-  assert.match(lines.join("\n"), /midwork\.everyMin：5 → 6/);
-  assert.equal(param(db, "midwork.everyMin"), 6);
+  assert.match(lines.join("\n"), /midwork\.everyMin：15 → 16/);
+  assert.equal(param(db, "midwork.everyMin"), 16);
   assert.ok(paramLog(db).every((l) => l.by === TUNER));
   assert.deepEqual(nightTune(db, o).slice(1), ["- 今晚已经调过了"]);
   // 下一晚：花费还高，调稀那个量不出坏处，不退回；它刚改过也先不动
   kvSet(db, "learn.spend.2026-11-04", String(9_900_000));
   const lines2 = nightTune(db, { ...o, now: now + 24 * 3600_000, day: "2026-11-04", night: "2026-11-05" });
   assert.doesNotMatch(lines2.join("\n"), /退回/);
-  assert.equal(param(db, "midwork.everyMin"), 6);
+  assert.equal(param(db, "midwork.everyMin"), 16);
   // 钱花得少 → 勤一点（盯花费）；再下一晚花费冲上去了 → 退回
   const db2 = openDb(":memory:");
   kvSet(db2, "learn.spend.2026-11-03", String(1_000_000));   // $0.1
   const ins2 = db2.prepare("INSERT INTO learn_assoc (at, region, binding, topic, task_id, candidates, mounted, shadow, skipped, ms, tokens) VALUES (?, 'main', 'wake', 't', NULL, 1, '[]', 0, NULL, 400, 1000)");
   for (let i = 0; i < 12; i++) ins2.run(now - 3600_000 - i * 60_000);
+  setParam(db2, "midwork.everyMin", 17, { why: "above the tuner's floor of 15", by: "test", now: now - 1 });
   nightTune(db2, o);
-  assert.equal(param(db2, "midwork.everyMin"), 4);
+  assert.equal(param(db2, "midwork.everyMin"), 16);
   kvSet(db2, "learn.spend.2026-11-04", String(9_500_000));
   const back = nightTune(db2, { ...o, now: now + 24 * 3600_000, day: "2026-11-04", night: "2026-11-05" });
-  assert.match(back.join("\n"), /midwork\.everyMin：4 → 5（退回：上一晚把 midwork\.everyMin 从 5 改成 4/);
-  assert.equal(param(db2, "midwork.everyMin"), 5);
+  assert.match(back.join("\n"), /midwork\.everyMin：16 → 17（退回：上一晚把 midwork\.everyMin 从 17 改成 16/);
+  assert.equal(param(db2, "midwork.everyMin"), 17);
 });
 
 test("联想的新默认（11-04 调研：花费几乎全在题数）：叫醒粗筛 10 页、做事 15 页，通用类不再全补；页过线 0.9", async () => {
@@ -5066,7 +5139,7 @@ test("条目：主人的名字里有正则的特殊字符也照字面认，不�
 
 test("常驻单子、每周数字、工作单、联想挂的那一行：主人的名字和书架目录都按给的来", async () => {
   assert.equal(renderResident("- 一条\n", shelfOf(), 10, { shelfDir: "notes", residentFile: RES_FILE }), "# 常驻：我老犯的（每一轮都记着；单子在 notes/常驻.md，按最近最需要的自己换）\n- 一条");
-  const w = { newLessons: 0, recurMounted: 0, recurUnmounted: 0, corrections: 2, mounts: 0, opened: 0, idleMounts: 0, promoted: 0, estimateRatio: null, replayPassRate: null };
+  const w = { newLessons: 0, recurMounted: 0, recurUnmounted: 0, corrections: 2, mounts: 0, opened: 0, idleMounts: 0, promoted: 0, estimateRatio: null, replayPassRate: null, followWorst: [] };
   const week = renderWeekly(w, "阿青");
   assert.ok(week.includes("\n- 被 阿青 纠正：2 次\n"));
   assert.ok(!week.includes("ada"));
@@ -5117,4 +5190,129 @@ test("归档目录的名字、常驻单子的文件名都按配置来：换了�
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// ---------- #0095：照做率（页挂着还犯）和拦词 ----------
+
+test("页：教训的「拦词」（#0095）单独一段，用 / 隔开；没写、写空的没有；跟着条目走", () => {
+  const ls = parsePage([
+    "# 页", "## 教训",
+    "- 教训：甲｜下次：乙｜提醒：发之前｜拦词：推广的钱/花完了 ／ 差不多｜强度：5 <!-- l:0001 -->",
+    "- 教训：丙｜下次：丁｜提醒：发之前 <!-- l:0002 -->",
+    "- 教训：戊｜下次：己｜拦词： / <!-- l:0003 -->",
+  ].join("\n"), "a/b/c.md", "通用", ARCH).lessons;
+  assert.deepEqual(ls.map((l) => l.block), [["推广的钱", "花完了", "差不多"], undefined, undefined]);
+  assert.equal(ls[0]!.strength, 5, "后面的字段照认");
+  assert.equal(ls[0]!.send, true);
+  assert.equal(ls[0]!.next, "乙", "拦词不并进别的字段");
+  const items = pageItems({ ...parsePage("# 页 <!-- p:0001 -->\n## 教训\n- 教训：甲｜下次：乙｜提醒：发之前｜拦词：花完了 <!-- l:0001 -->\n- 教训：丙｜下次：丁 <!-- l:0002 -->\n", "a/b/c.md", "通用", ARCH) }, null, ROLE);
+  assert.deepEqual(items.map((it) => [it.id, it.block]), [["l:0001", ["花完了"]], ["l:0002", undefined]]);
+});
+
+/** learn_assoc 的一行，挂的页带 hits（教训编号带 l: 前缀） */
+const followAssoc = (db: ReturnType<typeof openDb>, at: number, pages: Array<{ id: string; hits?: string[] }>, shadow = 0): void => {
+  db.prepare("INSERT INTO learn_assoc (at, region, binding, topic, candidates, mounted, shadow, skipped, ms, tokens) VALUES (?, 'main', 'wake', 't', 3, ?, ?, NULL, 5, 10)")
+    .run(at, JSON.stringify(pages.map((p) => ({ id: p.id, p: 0.9, ...(p.hits ? { hits: p.hits } : {}) }))), shadow);
+};
+
+function followEnv() {
+  const { db, run } = wlEnv();
+  const shelf = shelfOf(wlPage(12, "说过了", {
+    lessons: [wlLesson("0110", "没看全就说过了"), { ...wlLesson("0138", "没核就交"), ids: ["0138", "0099"] }, wlLesson("0112", "没核的数字当真写"), wlLesson("0200", "没挂就犯的")],
+  }));
+  const recur = (id: string, day: string, kind: string) => run("INSERT INTO learn_recur (lesson_id, day, kind) VALUES (?, ?, ?)", id, day, kind);
+  recur("0110", "2026-10-20", "mounted"); recur("0110", "2026-10-30", "mounted");
+  recur("0110", "2026-09-01", "mounted");                  // 30 天外
+  recur("0099", "2026-10-25", "mounted"); recur("0138", "2026-10-31", "mounted");   // 旧编号也算这条
+  recur("0112", "2026-10-28", "mounted"); recur("0112", "2026-10-29", "unmounted");
+  recur("0200", "2026-10-30", "unmounted");
+  // 0110 这条挂出来过 10-20、10-24、10-30 三天（10-30 一天两次只算一天）
+  followAssoc(db, SH("2026-10-20", "09:00:00"), [{ id: "0012", hits: ["l:0110"] }]);
+  followAssoc(db, SH("2026-10-24", "09:00:00"), [{ id: "0012", hits: ["l:0110"] }]);
+  followAssoc(db, SH("2026-10-30", "09:00:00"), [{ id: "0012", hits: ["l:0110", "l:0112"] }]);
+  followAssoc(db, SH("2026-10-30", "15:00:00"), [{ id: "0012", hits: ["l:0110"] }]);
+  // 0138：10-25 那天没有一行带 hits（算不出这条冒没冒出来）；10-31 有记录、这条没冒出来；10-26 冒出来过
+  followAssoc(db, SH("2026-10-31", "09:00:00"), [{ id: "0012", hits: ["l:0112"] }]);
+  followAssoc(db, SH("2026-10-26", "09:00:00"), [{ id: "0012", hits: ["l:0138"] }]);
+  // 0112：10-28 冒出来过；只算不挂的、整理这天之后的不算
+  followAssoc(db, SH("2026-10-28", "09:00:00"), [{ id: "0012", hits: ["l:0112"] }]);
+  followAssoc(db, SH("2026-10-29", "09:00:00"), [{ id: "0012", hits: ["l:0112"] }], 1);
+  followAssoc(db, SH("2026-11-02", "01:00:00"), [{ id: "0012", hits: ["l:0112"] }]);
+  return { db, shelf };
+}
+
+test("工作单（#0095）：页挂着还犯的课——近 30 天 M≥1 的按 M 降序，写这条挂出来过几天、页挂着还犯几天、当天这条冒出来过几天；M≥2 标出来", async () => {
+  const { db, shelf } = followEnv();
+  const ref = (id: string) => `本 · 说过了，skills/做事/本/p12.md，l:${id}`;
+  assert.equal(section(await wl(db, shelf), "页挂着还犯的课（近 30 天）"), [
+    `- 没看全就说过了（${ref("0110")}）：这条挂出来过 3 天，页挂着还犯 2 天，当天这条冒出来过 2/2 天 ← 挂着还犯 2 天以上：换个写法，或者做成拦截（拦词）`,
+    `- 没核就交（${ref("0138")}）：这条挂出来过 1 天，页挂着还犯 2 天，当天这条冒出来过 0/1 天（另 1 天没有记录） ← 挂着还犯 2 天以上：换个写法，或者做成拦截（拦词）`,
+    `- 没核的数字当真写（${ref("0112")}）：这条挂出来过 3 天，页挂着还犯 1 天，当天这条冒出来过 1/1 天`,
+  ].join("\n"));
+  // 放在「同一条犯了 3 天以上的」后面、「强度」前面
+  const titles = [...(await wl(db, shelf)).matchAll(/^## (.*)$/gm)].map((m) => m[1]);
+  assert.equal(titles.indexOf("页挂着还犯的课（近 30 天）"), titles.indexOf("同一条犯了 3 天以上的") + 1);
+  // 当天全都没有记录的：不写冒出来过几天
+  const bare = wlEnv();
+  bare.run("INSERT INTO learn_recur (lesson_id, day, kind) VALUES ('0110', '2026-10-20', 'mounted')");
+  assert.equal(section(await wl(bare.db, shelf), "页挂着还犯的课（近 30 天）"), `- 没看全就说过了（${ref("0110")}）：这条挂出来过 0 天，页挂着还犯 1 天`);
+});
+
+test("每周数字（#0095）：多一行页挂着还犯 2 天以上的（近 30 天）；没有写（没有）", () => {
+  const { db, shelf } = followEnv();
+  const w = weekly(db, { now: SH("2026-11-01"), tz: RTZ, shelf, central: new CentralMemory(db), root: "/nonexistent" });
+  assert.deepEqual(w.followWorst, [{ id: "0110", mounted: 2, days: 3 }, { id: "0138", mounted: 2, days: 1 }]);
+  const lines = renderWeekly(w, WHO.owner).split("\n");
+  assert.ok(lines.includes("- 页挂着还犯 2 天以上（近 30 天）：l:0110 2 天（这条挂出来过 3 天）、l:0138 2 天（这条挂出来过 1 天）"), lines.join("\n"));
+  const empty = weekly(openDb(":memory:"), { now: SH("2026-11-01"), tz: RTZ, shelf: shelfOf(), central: new CentralMemory(db), root: "/nonexistent" });
+  assert.ok(renderWeekly(empty, WHO.owner).split("\n").includes("- 页挂着还犯 2 天以上（近 30 天）：（没有）"));
+});
+
+// ---------- mid-work brings up less (11-25, DESIGN-lesson-guard v2 §1) ----------
+
+test("中途联想（v2 B）：只有页名的页不挂，有对得上教训的照挂；midwork.coverOnly 1 照旧；开始做不受影响", async () => {
+  const pages = [1, 2, 3].map((n) => hitsPage(n));
+  const files = Object.fromEntries(pages.map((p) => [p.rel, HITS_PAGE]));
+  const a = await associator(pages, { probs: { "0001": 0.95, "l:3150": 0.9 }, files });
+  setParam(a.db, "midwork.coverOnly", 0, { why: "t", by: "t", now: 0 });
+  assert.deepEqual((await a.notes.associate("给会长加转头", { region: "main", binding: "midwork" })).pages.map((x) => x.id), ["0003"]);
+  assert.deepEqual((await a.notes.associate("给会长加转头", { region: "side-1", binding: "on_it" })).pages.map((x) => x.id), ["0001", "0003"], "开始做照旧");
+  setParam(a.db, "midwork.coverOnly", 1, { why: "t", by: "t", now: 0 });
+  assert.deepEqual((await a.notes.associate("给会长加转头", { region: "side-2", binding: "midwork" })).pages.map((x) => x.id), ["0001", "0003"], "1 = 照旧挂");
+});
+
+test("中途联想（v2）：同一页一件事里只挂一次——这件事里挂过的，中途不再挂；换一件事照挂", async () => {
+  const a = await associator([cp(1), cp(2)], { probs: { "0001": 0.9 }, cfg: { remountTokens: 0 } });
+  assert.deepEqual((await a.notes.associate("剪片子", { region: "main", binding: "on_it", taskId: 7 })).pages.map((x) => x.id), ["0001"]);
+  assert.deepEqual((await a.notes.associate("剪片子第二段", { region: "main", binding: "midwork", taskId: 7 })).pages, [], "这件事里挂过");
+  assert.deepEqual((await a.notes.associate("剪片子第三段", { region: "main", binding: "midwork" })).pages.map((x) => x.id), ["0001"], "不知道是哪件事：照旧按 remountTokens");
+  assert.deepEqual((await a.notes.associate("剪另一个", { region: "main", binding: "midwork", taskId: 8 })).pages.map((x) => x.id), ["0001"], "换了一件事");
+});
+
+test("中途联想（v2 C2）：近 7 天挂满 coldMounts 次、一次没翻开的页夜里记下，中途不再挂；带强教训的页照挂；叫醒不管；coldDays 0 关掉", async () => {
+  const pages = [cp(1), cp(2, { lessons: [{ ...lesson(1), ids: ["l:0021"], strength: 5 }] }), cp(3)];
+  const a = await associator(pages, { probs: { "0001": 0.9, "0002": 0.9, "0003": 0.9 } });
+  const now = a.now();
+  const ins = a.db.prepare("INSERT INTO learn_assoc (at, region, binding, topic, task_id, candidates, mounted, shadow, skipped, ms, tokens) VALUES (?, 'main', ?, 't', NULL, 3, ?, ?, NULL, 1, 1)");
+  for (let i = 1; i <= 3; i++) ins.run(now - i * 3600_000, "midwork", '[{"id":"0001","p":0.9},{"id":"0002","p":0.9},{"id":"0003","p":0.9}]', 0);
+  ins.run(now - 3600_000, "replay", '[{"id":"0003","p":0.9}]', 0);
+  ins.run(now - 3600_000, "midwork", '[{"id":"0003","p":0.9,"carry":true}]', 0);
+  ins.run(now - 8 * 86_400_000, "midwork", '[{"id":"0003","p":0.9}]', 0);
+  a.db.prepare("INSERT INTO learn_open (at, region, page_id, book) VALUES (?, 'side-9', '0003', NULL)").run(now - 2 * 3600_000);
+  assert.deepEqual(coldPages(a.db, now, 7, 3), ["0001", "0002"], "0003 翻开过（哪个脑区翻的都算）；回放、带过来的、7 天前的不算");
+  assert.deepEqual(coldPages(a.db, now, 7, 4), [], "挂得不够多");
+  kvSet(a.db, COLD_KEY, JSON.stringify({ at: now, ids: coldPages(a.db, now, 7, 3) }));
+  const ids = async (region: string, binding: "midwork" | "wake") => (await a.notes.associate("话题", { region, binding })).pages.map((x) => x.id).sort();
+  assert.deepEqual(await ids("side-1", "midwork"), ["0002", "0003"], "0001 冷了不挂；0002 带强教训照挂");
+  assert.deepEqual(await ids("side-2", "wake"), ["0001", "0002", "0003"], "叫醒不受影响");
+  setParam(a.db, "midwork.coldDays", 0, { why: "t", by: "t", now: 0 });
+  assert.deepEqual(await ids("side-3", "midwork"), ["0001", "0002", "0003"], "关掉");
+});
+
+test("中途联想（v2）：新默认——15 分钟、20 次工具才联想一次，开工页后面最多 5 页，只有页名的不挂，冷页 7 天 3 次；调参器往勤里调最多到 15 分钟", () => {
+  const db = openDb(":memory:");
+  assert.deepEqual(["midwork.everyMin", "midwork.everyTools", "assoc.pinLinks", "midwork.coverOnly", "midwork.coldDays", "midwork.coldMounts"].map((k) => param(db, k)), [15, 20, 5, 0, 7, 3]);
+  const at = planTuning({ ...calm, spendUsd: 0.1 }, { ...cur, "midwork.everyMin": 15 }, []);
+  assert.deepEqual(at.changes, [], "到调参器的下限了");
+  assert.match(at.held.join("\n"), /midwork\.everyMin/);
 });

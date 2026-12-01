@@ -331,6 +331,8 @@ export interface WeeklyNumbers {
   estimateRatio: number | null;
   /** 这几天里最近一晚的回测通过率；没跑过是 null */
   replayPassRate: number | null;
+  /** 近 FOLLOW_DAYS 天页挂着还犯 FOLLOW_FLAG 天以上的课（见 followRates）：编号、页挂着还犯几天、这条挂出来过几天 */
+  followWorst: Array<{ id: string; mounted: number; days: number }>;
 }
 
 const DAY_MS = 86_400_000;
@@ -411,7 +413,93 @@ export function weekly(db: Db, o: { now: number; tz: string; shelf: Shelf; centr
     promoted: promotedBetween(o.root, o.shelf, from, to),
     estimateRatio: new TaskBook(db).calibration()?.ratio ?? null,
     replayPassRate: score && score.total ? score.passed / score.total : null,
+    followWorst: followRates(db, o.shelf, to, o.tz, o.now).filter((f) => f.mounted >= FOLLOW_FLAG)
+      .map((f) => ({ id: f.lesson.ids[0]!, mounted: f.mounted, days: f.days })),
   };
+}
+
+// ---------- pages mid-work leaves out (11-25, DESIGN-lesson-guard v2 §1 C2) ----------
+
+/**
+ * Pages brought up at least `mounts` times in the `days` days before `now` (really brought up: not replay, helper or ask; not
+ * carried, pinned or linked) and opened not once in that time, in any region. The night stores them (COLD_KEY) for mid-work.
+ */
+export function coldPages(db: Db, now: number, days: number, mounts: number): string[] {
+  const since = now - days * DAY_MS;
+  const n = new Map<string, number>();
+  for (const r of all<{ mounted: string }>(db, "SELECT mounted FROM learn_assoc WHERE at >= ? AND at < ? AND shadow = 0 AND mounted != '[]' AND binding NOT IN ('replay', 'helper', 'ask')", since, now)) {
+    let pages: Array<{ id?: unknown; carry?: unknown; pinned?: unknown; linked?: unknown }>;
+    try { pages = JSON.parse(r.mounted) as typeof pages; } catch { continue; }
+    if (!Array.isArray(pages)) continue;
+    for (const p of pages) if (p && typeof p.id === "string" && p.carry !== true && p.pinned !== true && p.linked !== true) n.set(p.id, (n.get(p.id) ?? 0) + 1);
+  }
+  const opened = new Set(all<{ page_id: string }>(db, "SELECT DISTINCT page_id FROM learn_open WHERE at >= ? AND at < ? AND page_id IS NOT NULL", since, now).map((r) => r.page_id));
+  return [...n].filter(([id, k]) => k >= mounts && !opened.has(id)).map(([id]) => id).sort();
+}
+
+// ---------- 照做率（#0095）：页挂着还犯 ----------
+
+/** 「页挂着还犯」看多少天：这一天和之前 29 天 */
+const FOLLOW_DAYS = 30;
+/** 页挂着还犯这么多天以上：标出来（换个写法，或者做成拦截） */
+const FOLLOW_FLAG = 2;
+
+export interface FollowRate {
+  page: Page;
+  lesson: Lesson;
+  /** 这条自己挂出来过几天：真挂的页的 hits 里有它（hits 11-03 起才记） */
+  days: number;
+  /** 页挂着还犯了几天：learn_recur 的 mounted（又犯之前 6 小时内这一页挂过，按页算，不看这条冒没冒出来） */
+  mounted: number;
+  /** 页挂着还犯的那几天里，有 hits 记录的几天（那天有一行带 hits）、其中这条当天冒出来过的几天 */
+  known: number;
+  seen: number;
+}
+
+/**
+ * 近 FOLLOW_DAYS 天（她的日子，到 day 为止）页挂着还犯过的课（没归档的页里，M≥1），按页挂着还犯的天数、再按这条挂出来过的天数降序。
+ * 只读 learn_recur 和 learn_assoc（只算真挂的）；编号认别名（行上并进来的旧编号、learn_alias）
+ */
+export function followRates(db: Db, shelf: Shelf, day: string, tz: string, now: number): FollowRate[] {
+  const from = shiftDay(day, -(FOLLOW_DAYS - 1));
+  const recur = all<{ lesson_id: string; day: string }>(db, "SELECT lesson_id, day FROM learn_recur WHERE kind = 'mounted' AND day >= ? AND day <= ?", from, day);
+  if (!recur.length) return [];
+  const resolved = new Map<string, string>();
+  const res = (id: string): string => { let r = resolved.get(id); if (r === undefined) { r = resolveId(db, id); resolved.set(id, r); } return r; };
+  // 每条教训（编号换成现在的）挂出来过的日子；有 hits 记录的日子
+  const hitDays = new Map<string, Set<string>>();
+  const recorded = new Set<string>();
+  const lo = Date.parse(`${from}T00:00:00Z`) - 2 * DAY_MS;
+  const hi = Math.min(now, Date.parse(`${day}T00:00:00Z`) + 3 * DAY_MS);
+  for (const r of all<{ at: number; mounted: string }>(db, "SELECT at, mounted FROM learn_assoc WHERE shadow = 0 AND at >= ? AND at <= ? AND mounted LIKE '%\"hits\"%'", lo, hi)) {
+    const d = localDay(Number(r.at), tz);
+    if (d < from || d > day) continue;
+    let pages: Array<{ hits?: unknown }>;
+    try { pages = JSON.parse(r.mounted) as Array<{ hits?: unknown }>; } catch { continue; }   // 坏行跳过
+    const hits = pages.flatMap((p) => (Array.isArray(p.hits) ? p.hits.filter((h): h is string => typeof h === "string" && h.startsWith("l:")) : []));
+    if (!hits.length) continue;
+    recorded.add(d);
+    for (const h of hits) {
+      const id = res(h.slice(2));
+      const s = hitDays.get(id) ?? new Set<string>();
+      s.add(d);
+      hitDays.set(id, s);
+    }
+  }
+  const out: FollowRate[] = [];
+  for (const page of shelf.pages) {
+    if (page.archived) continue;
+    for (const lesson of page.lessons) {
+      if (!lesson.ids.length) continue;
+      const ids = new Set(lesson.ids);
+      const mountedDays = new Set(recur.filter((r) => ids.has(r.lesson_id) || ids.has(res(r.lesson_id))).map((r) => r.day));
+      if (!mountedDays.size) continue;
+      const own = new Set(lesson.ids.flatMap((id) => [...(hitDays.get(id) ?? [])]));
+      const known = [...mountedDays].filter((d) => recorded.has(d));
+      out.push({ page, lesson, days: own.size, mounted: mountedDays.size, known: known.length, seen: known.filter((d) => own.has(d)).length });
+    }
+  }
+  return out.sort((a, b) => b.mounted - a.mounted || b.days - a.days || a.lesson.ids[0]!.localeCompare(b.lesson.ids[0]!));
 }
 
 const pct = (x: number): string => `${Math.round(x * 100)}%`;
@@ -428,6 +516,7 @@ export function renderWeekly(w: WeeklyNumbers, owner: string): string {
     L.score.weeklyPromoted(w.promoted),
     L.score.weeklyEstimate(w.estimateRatio === null ? L.score.weeklyEstimateTooFew : L.score.weeklyEstimateValue(w.estimateRatio)),
     L.score.weeklyReplay(w.replayPassRate === null ? L.score.weeklyReplayNeverRan : L.score.weeklyReplayValue(pct(w.replayPassRate))),
+    L.score.weeklyFollow(FOLLOW_FLAG, FOLLOW_DAYS, w.followWorst.length ? w.followWorst.map((f) => L.score.weeklyFollowItem(f.id, f.mounted, f.days)).join(L.score.weeklyFollowSeparator) : L.score.none),
     "",
   ].join("\n");
 }
@@ -466,7 +555,7 @@ const clip = (s: string, n = 60): string => {
 
 const pageRef = (c: Ctx, p: Page): string => L.score.pageRef(p.book, p.title, c.shelfDir, p.rel);
 /** 教训在哪：页和编号（还没发号的教训没有编号） */
-const lessonRef = (c: Ctx, p: Page, l: Lesson): string => L.score.lessonPageRef(p.book, p.title, c.shelfDir, p.rel, l.ids[0] ? L.score.lessonRefId(l.ids[0]) : "");
+const lessonRef = (c: Pick<Ctx, "shelfDir">, p: Page, l: Lesson): string => L.score.lessonPageRef(p.book, p.title, c.shelfDir, p.rel, l.ids[0] ? L.score.lessonRefId(l.ids[0]) : "");
 const lessonShort = (p: Page, l: Lesson): string => L.score.lessonBrief(clip(l.text), p.book, p.title, l.ids[0] ? L.score.lessonBriefId(l.ids[0]) : "");
 
 function cosine(a: Float32Array, b: Float32Array): number {
@@ -521,12 +610,16 @@ function idleToday(c: Ctx, mounts: Array<MountOutcome & { day: string }>): strin
     L.score.idleLine(typeof key === "string" ? L.score.idlePageMissing(key) : pageRef(c, key), g.n, g.topics.length ? L.score.idleTopics(g.topics.join(B.common.listSep)) : ""));
 }
 
+/** What recurToday reads: the night worksheet passes its whole Ctx, the evening reflection just these */
+export type RecurCtx = Pick<Ctx, "db" | "shelf" | "day" | "tz" | "shelfDir">;
+
 /**
  * 2. 今天又犯的：现场按书架里每条教训的"犯的日子"分类，只读（learn_recur 要等夜里整理完才记，整理时还是空的）。
  * 看这一天和前一天：前一天的日子可能是上一回工作单之后才补上的。没归档的页里每条教训，（教训，日子）只列一次；
  * 还没发号的教训、还没发号的页也算（新写的正是整理时才有）。每行写明是哪一天、出处和当时的话题。
+ * Shared with the evening reflection (read-only, no embeddings), which passes only what RecurCtx names.
  */
-function recurToday(c: Ctx): { unmounted: string[]; mounted: string[] } {
+export function recurToday(c: RecurCtx): { unmounted: string[]; mounted: string[] } {
   const out = { unmounted: [] as string[], mounted: [] as string[] };
   const seen = new Set<string>();
   for (const day of [shiftDay(c.day, -1), c.day]) {
@@ -637,6 +730,15 @@ function unreadDone(c: Ctx): string[] {
     out.push(L.score.unreadLine(t.topic, t.id, ids.map((id) => L.score.unreadPageTitle(pageOf(c, id)?.title ?? id)).join("")));
   }
   return out.length ? [L.score.unreadSummary(suggested, out.length), ...out] : [];
+}
+
+/** 5½. 页挂着还犯的课（#0095，见 followRates）：M≥FOLLOW_FLAG 的标出来，建议换个写法或者做成拦截 */
+function followList(c: Ctx): string[] {
+  return followRates(c.db, c.shelf, c.day, c.tz, c.now).map((f) => L.score.followLine(
+    clip(f.lesson.text), lessonRef(c, f.page, f.lesson), f.days, f.mounted,
+    f.known ? L.score.followSeen(f.seen, f.known, f.mounted - f.known) : "",
+    f.mounted >= FOLLOW_FLAG ? L.score.followFlag(FOLLOW_FLAG) : "",
+  ));
 }
 
 /** 5. 同一条犯了 3 天以上（没归档的页里；合法的日子，同一天算一次） */
@@ -826,7 +928,7 @@ async function duplicates(c: Ctx, embedder: Embedder | null): Promise<string[]> 
 }
 
 /**
- * 夜里整理 day 这一天时给她的学习工作单（海马的 learn_worklist）：十节，标题固定，没有内容的节写（没有）。
+ * 夜里整理 day 这一天时给她的学习工作单（海马的 learn_worklist）：十一节，标题固定，没有内容的节写（没有）。
  * 只读：不发号、不写表、不写文件。day 是她的日子（按 tz 的日历日）；root 是书架目录，读页里「待验证」的条目用。
  * 教训向量当场算，embedder 没有或算不出来时那一半写（今晚算不了），其余照常。
  * o.owner 是主人的名字，o.shelfDir 是书架目录相对工作区的路径（页的路径前缀），o.residentFile 是常驻单子的文件名（相对 root）。
@@ -858,6 +960,7 @@ export async function worklist(
   add(L.worklistCorrectionsTitle(c.owner), [...correctionsToday(c), ...correctionsUnfiled(c, o.root)]);
   add(L.score.titleDone, doneToday(c));
   add(L.score.titleRecurLong, recurLong(c));
+  add(L.score.titleFollow(FOLLOW_DAYS), followList(c));
   add(L.score.titleStrength, strengthList(c, o.root));
   add(L.score.titlePrune, pruneList(c, mounts, o.root));
   add(L.score.titleDuplicates, await duplicates(c, o.embedder));

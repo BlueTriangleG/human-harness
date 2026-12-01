@@ -33,6 +33,8 @@ export const associate = {
   loudHeader: "⚠️ 老毛病，这次别再犯（动手前先在心里写一句「这次我会……」，照着做）：",
   helperHeader: "（我笔记里跟这件事有关的页，动手前先读一遍，里面的做法和踩过的坑照着来：）",
   carryHeader: (task: unknown) => `上次做「${task}」时翻过：`,
+  pinHeader: "开工页（这件事从这张开工页起步，整页读完再动手）：",
+  pinLinksHeader: "开工页里列着要读的页（先看封面，按它的步骤翻）：",
   // ---- questions put to the judge ----
   judgeInput: (topic: unknown) => `{{ta}}正要回应或开始做：${topic}\n每题问：这件事需要翻这一页笔记吗？只有正好讲这类事的做法或教训才算。`,
   pageQuestion: (cover: unknown) => `需要翻「${cover}」吗？`,
@@ -199,6 +201,7 @@ export const params = {
   descAssocCarryCos: "开始做时，和最近哪次开始做的话题向量余弦到这么多算同一件事接着做，把那时翻过的页带上（1.01 = 不带）",
   descAssocCarryDays: "同一件事接着做：往回找几天",
   descAssocCarryMax: "同一件事接着做：最多带上几页",
+  descAssocPinLinks: "开工时钉在最前的开工页后面，最多跟着列几页它提到的页（只列封面）",
   descAssocHitsPerPage: "一页最多贴几条对得上的",
   descAssocRemountTokens: "干活的时刻，挂过的页又看了多少 token 能再挂（默认 learning.remountTokens）",
   descAssocFullTextAt: "判断把握到这么多，条目直接给原文、开始做时贴做法头几条；不到就只给一句大概，让她翻开核一下（1.01 = 一律只给大概）",
@@ -214,6 +217,9 @@ export const params = {
   descMidworkEveryMin: "隔了几分钟（或者用了 everyTools 次工具）手上这一步变了就再联想",
   descMidworkEveryTools: "用了几次工具（或者隔了 everyMin 分钟）手上这一步变了就再联想",
   descMidworkUnreadTools: "开始做时挂了笔记、她用了这么多次工具还一页没翻，就提醒一次（主人 11-04：做过类似的先翻笔记）",
+  descMidworkCoverOnly: "干活时联想：只有页名、页里没有对得上的教训的页也挂（1 = 挂；0 = 不挂，这种页她几乎不翻）",
+  descMidworkColdDays: "干活时联想：近这么多天挂满 midwork.coldMounts 次、一次没翻开的页，中途不再挂（带强教训的页照挂；0 = 关）",
+  descMidworkColdMounts: "干活时联想：近 midwork.coldDays 天挂过这么多次、一次没翻开，才算不再挂的页",
   // ---- parameter descriptions: handover ----
   descHandoverMinChars: "一条发给主人的字数到这么多算交东西（带图、文件的都算）",
   descHandoverBurstChars: "三分钟里连着发给主人的字数加起来到这么多也算（稿子常是一段一条地贴）",
@@ -256,6 +262,9 @@ export const score = {
   weeklyReplay: (value: unknown) => `- 回测通过率：${value}`,
   weeklyReplayNeverRan: "这几天还没跑过",
   weeklyReplayValue: (rate: unknown) => `${rate}（最近一晚）`,
+  weeklyFollow: (flag: unknown, days: unknown, items: unknown) => `- 页挂着还犯 ${flag} 天以上（近 ${days} 天）：${items}`,
+  weeklyFollowItem: (id: unknown, mounted: unknown, days: unknown) => `l:${id} ${mounted} 天（这条挂出来过 ${days} 天）`,
+  weeklyFollowSeparator: "、",
   // ---- worksheet: title and section titles ----
   worklistTitle: (day: unknown) => `# 学习工作单 ${day}`,
   titleIdleToday: "今天挂了没翻的页",
@@ -264,6 +273,7 @@ export const score = {
   titleRecurMounted: "想起来了还是又犯的",
   titleDone: "做成的事",
   titleRecurLong: "同一条犯了 3 天以上的",
+  titleFollow: (days: unknown) => `页挂着还犯的课（近 ${days} 天）`,
   titleStrength: "强度（升降建议）",
   titlePrune: "删减和降级",
   titleDuplicates: "可能重复的",
@@ -289,6 +299,10 @@ export const score = {
   recurTopic: (topic: unknown) => `；当时在做：${topic}`,
   recurLongLine: (lesson: unknown, ref: unknown, count: unknown, days: unknown) => `- ${lesson}（${ref}）：犯了 ${count} 天（${days}）`,
   recurDaysSeparator: "、",
+  // ---- worksheet: repeated while the page was brought up (#0095) ----
+  followLine: (lesson: unknown, ref: unknown, days: unknown, mounted: unknown, seen: unknown, flag: unknown) => `- ${lesson}（${ref}）：这条挂出来过 ${days} 天，页挂着还犯 ${mounted} 天${seen}${flag}`,
+  followSeen: (seen: unknown, known: unknown, unrecorded: number) => `，当天这条冒出来过 ${seen}/${known} 天${unrecorded > 0 ? `（另 ${unrecorded} 天没有记录）` : ""}`,
+  followFlag: (flag: unknown) => ` ← 挂着还犯 ${flag} 天以上：换个写法，或者做成拦截（拦词）`,
   // ---- worksheet: the owner's corrections ----
   correctionLine: (time: unknown, seq: unknown, topic: unknown, task: unknown) => `- ${time}${seq}：${topic}${task}`,
   correctionNoSeq: "（没有消息编号）",

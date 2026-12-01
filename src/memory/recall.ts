@@ -7,10 +7,14 @@ import { B, M, N, dateLocale } from "../lang/index.ts";
 
 interface Row { seq: number; ts: number; src: string; kind: string; text: string; meta: string | null }
 
-export interface RecallOpts { timezone: string; labels: (src: string) => string; limit?: number; full?: boolean; /** 进提示前折成一句（memory.promptFolds）：真人的话只换字，别的命中就整条换 */ folds?: PromptFolds }
+export interface RecallOpts {
+  timezone: string; labels: (src: string) => string;
+  /** 这条「说」从哪条渠道说出去的（电话）：给了就跟发出去的消息一样写「记：（…）原文」（#0099 第 4 步，跟 central.ts 的 Labeler.sayVia 同一个判断） */
+  sayVia?: (src: string, meta: Record<string, unknown>) => string | null; limit?: number; full?: boolean; /** 进提示前折成一句（memory.promptFolds）：真人的话只换字，别的命中就整条换 */ folds?: PromptFolds }
 
-function who(r: Row, label: (s: string) => string, unsent: ReadonlySet<number>): string {
+function who(r: Row, label: (s: string) => string, unsent: ReadonlySet<number>, via: string | null = null): string {
   const meta = r.meta ? (JSON.parse(r.meta) as { from?: string; to?: string; name?: string; sent?: boolean }) : {};
+  if (via !== null) return `${label(r.src)}${M.recallCentral.verb.note}`;
   if (r.kind === "input") return M.recallCentral.said(meta.from);
   if (meta.sent) return M.recallCentral.sentTo(meta.name ?? meta.to);
   const verbs: Record<string, string> = M.recallCentral.verb;
@@ -47,7 +51,9 @@ function fmt(db: Db, rows: Row[], o: RecallOpts): string {
   const t = new Intl.DateTimeFormat(dateLocale(), { timeZone: o.timezone, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
   return rows.map((r0) => {
     const r = o.folds && !o.folds.empty ? foldRow(r0, o.folds) : r0;
-    return M.recallCentral.line(r.seq, t.format(r.ts), who(r, o.labels, unsent), !o.full && r.text.length > 600 ? r.text.slice(0, 600) + M.recallCentral.cut : r.text);
+    const via = r.kind === "say" && o.sayVia ? o.sayVia(r.src, r.meta ? JSON.parse(r.meta) as Record<string, unknown> : {}) : null;
+    const text = !o.full && r.text.length > 600 ? r.text.slice(0, 600) + M.recallCentral.cut : r.text;
+    return M.recallCentral.line(r.seq, t.format(r.ts), who(r, o.labels, unsent, via), via === null ? text : via + text);
   }).join("\n");
 }
 

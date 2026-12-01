@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface RepairRules {
-  /** 只有这几个目录里的改动可能「通过」；别处（.claude/、CLAUDE.md、.mcp.json、.npmrc……主人账号那边的工具会自动读的）一律问主人 */
+  /** 只有这几个目录里的改动可能「通过」；别处（.claude/、CLAUDE.md、.mcp.json、.npmrc……autumn 那边的工具会自动读的）一律问主人 */
   allowedRoots: string[];
   /** Claude Code 自己会读进来当指令的文件（CLAUDE.md、AGENTS.md、.claude/、.mcp.json），在哪个目录、大小写怎么写都算保护（不分大小写的正则） */
   autoload: string;

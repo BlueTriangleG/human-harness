@@ -8,11 +8,12 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import type { LearningCfg } from "../config.ts";
 import type { Logger } from "../log.ts";
-import { all, one, type Db } from "../store/db.ts";
+import { all, kvGet, one, type Db } from "../store/db.ts";
 import { lowInfo } from "../memory/events/recall.ts";
 import type { CoverIndex, ItemIndex } from "./covers.ts";
 import type { Judge } from "./decisions.ts";
 import { paramsNow } from "./params.ts";
+import { pageIndex, refsOf } from "./graph.ts";
 import { resolveId } from "./ids.ts";
 import { coverText, pageRe, practiceHead, type Item, type Page, type Shelf } from "./notebook.ts";
 import { B, L } from "../lang/index.ts";
@@ -37,9 +38,10 @@ export interface AssocResult {
   text: string;
   /**
    * 挂上的页（只算不挂时照算），按概率从高到低；页里有对得上的条目时带 hits（按概率，最多 assoc.hitsPerPage 条）；strong：里面有强联想的条目。
-   * carry：没问判断，是同一件事上次她翻过的页（开始做时才有，排在最后；p 是两次话题向量的余弦）
+   * carry：没问判断，是同一件事上次她翻过的页（开始做时才有，排在最后；p 是两次话题向量的余弦）。
+   * pinned：开工本里判出的开工页（开始做时才有，排最前、不占 maxPages）；linked：它提到的页（没问判断，只列封面，p 是 0）
    */
-  pages: Array<{ id: string; p: number; hits?: Hit[]; strong?: boolean; carry?: boolean }>;
+  pages: Array<{ id: string; p: number; hits?: Hit[]; strong?: boolean; carry?: boolean; pinned?: boolean; linked?: boolean }>;
   /** 一起问的别的题（比如 correction）各自的概率；没判时为空 */
   extra: Map<string, number>;
   ms: number;
@@ -142,6 +144,10 @@ const stepQuestion = (it: Item): { name: string; text: string } =>
 /** 同一件事接着做：上次她翻过的页；带的那件事的话题截到这么多字 */
 const carryHeader = (from: string): string => L.associate.carryHeader(from);
 const CARRY_FROM_CHARS = 24;
+/** 开工本里的总图（讲这本怎么用的那页），不当开工页挑 */
+const KAIGONG_MAP = "图谱";
+/** kv key of the pages mid-work association leaves out (the night writes it, runtime.ts; score.ts coldPages): {at, ids} */
+export const COLD_KEY = "learn.cold";
 /** 往回找最像的几件事 */
 const CARRY_TASKS = 3;
 /** 问到的题概率不到这么多的不记进 asked（调门槛用不上，省地方；assoc.stepThreshold 最低能调到 0.05） */
@@ -188,6 +194,8 @@ export class NoteAssociator {
   private readonly d: NoteAssociatorDeps;
   /** 每个脑区这个前缀里挂过的页 → 挂的时候中央记忆到了哪一条（换前缀清空） */
   private readonly given = new Map<string, Map<string, number>>();
+  /** Pages brought up in a region during the task in hand (any binding that knows the task): mid-work does not bring them up again in it */
+  private readonly taskGiven = new Map<string, { task: number; pages: Set<string> }>();
   /** 每个脑区上一个联想过的话题（内容 hash） */
   private readonly lastTopic = new Map<string, string>();
   /**
@@ -257,6 +265,7 @@ export class NoteAssociator {
           mounted: res.pages.map((x) => ({
             id: x.id, p: x.p, ...(x.hits?.length ? { hits: x.hits.map((h) => h.id) } : {}),
             ...(x.strong ? { strong: true, loud: x.hits!.filter((h) => h.strong).map((h) => h.id) } : {}), ...(x.carry ? { carry: true } : {}),
+            ...(x.pinned ? { pinned: true } : {}), ...(x.linked ? { linked: true } : {}),
           })),
           shadow: !cfg.inject, skipped: res.skipped ?? null, ms: res.ms, tokens: res.tokens,
           asked: r.asked ?? null, vec: o.binding === "on_it" ? topicVec : null,
@@ -265,6 +274,8 @@ export class NoteAssociator {
       return res;
     };
     const extra = o.extra ?? [];
+    /** 开工本的名字（#0116） */
+    const kaigongBook = cfg.kaigongBook ?? "kaigong";
     const extraNames = new Set(extra.map((q) => q.name));
     /** 记进 asked 的：页和条目的题（不含主人那句的纠正题，那个另有记录），概率到 ASKED_MIN 的，留三位 */
     const askedOf = (p: Map<string, number>): Map<string, number> =>
@@ -334,11 +345,14 @@ export class NoteAssociator {
       // 条目所在的页不在粗筛里也当候选：条目对得上，这页就该挂
       const byId = new Map(pool.pages.map((p) => [p.ids[0], p]));
       const extraPages = [...new Set(items.map((it) => it.pageId))].filter((id) => !cands.some((c) => c.ids[0] === id)).flatMap((id) => byId.get(id) ?? []);
-      if (!cands.length && !extraPages.length) return { ok: false as const, why: "nothing" as const };
+      // 开工本（#0116，只在开始做时）：这本的开工页（总图除外）都问一题，好在里面挑一张钉在最前；粗筛里已经有的不重问
+      const kaigong = o.binding === "on_it" ? pool.pages.filter((p) => p.book === kaigongBook && !p.archived && p.ids[0] && basename(p.rel, ".md") !== KAIGONG_MAP) : [];
+      const kaigongExtra = kaigong.filter((p) => !cands.includes(p) && !extraPages.includes(p));
+      if (!cands.length && !extraPages.length && !kaigongExtra.length) return { ok: false as const, why: "nothing" as const };
       const ms = left();
       if (retry && ms < RETRY_MIN_MS) return { ok: false as const, why: "nothing" as const };
       const base = [
-        ...cands.map(questionOf), ...items.map(itemQuestion), ...items.filter((it) => it.step).map(stepQuestion),
+        ...cands.map(questionOf), ...kaigongExtra.map(questionOf), ...items.map(itemQuestion), ...items.filter((it) => it.step).map(stepQuestion),
         ...(sendOnly ? items.filter((it) => it.send && it.strength >= strongNow).map(sentQuestion) : []),
       ];
       // 这个脑区隔不久又联想一个几乎一样的话题（assoc.reuseCos / reuseMin）：上次问过的题照用，只问新的；纠正题每次都问
@@ -364,7 +378,7 @@ export class NoteAssociator {
         if (prev) for (const [k, x] of asked) prev.p.set(k, x);
         else this.recent.set(o.region, { v, at: this.d.now(), p: new Map(asked) });
       }
-      return { ok: true as const, cands: [...cands, ...extraPages], items, r };
+      return { ok: true as const, cands: [...cands, ...extraPages], items, r, kaigong };
     };
     // 判完再对一次挂过的页：同一个脑区几次联想重叠时（一条消息里并行的工具调用、叫醒和工具同时算），
     // 等判断的这段时间里别的那次可能已经挂上了，先挂上的算数；在取前 maxPages 之前去掉，空出来的位置给下一页。
@@ -386,6 +400,13 @@ export class NoteAssociator {
     const pick = (cands: Page[], items: Item[], p: Map<string, number>) => {
       const taken = replay ? undefined : this.blocked(o.region, o.binding, P);
       const per = P("assoc.hitsPerPage");
+      // Mid-work (11-25, DESIGN-lesson-guard v2 §1): no page that would show only its name, none of the cold ones (unless it
+      // holds a strong lesson), none already brought up in this task
+      const mid = o.binding === "midwork";
+      const coverless = mid && P("midwork.coverOnly") < 1;
+      const cold = mid ? this.coldSet(P) : null;
+      const inTask = mid && o.taskId !== undefined && this.taskGiven.get(o.region)?.task === o.taskId ? this.taskGiven.get(o.region)!.pages : null;
+      const strongPage = (pg: Page): boolean => pg.lessons.some((l) => (l.strength ?? 3) >= strongMin);
       const gates = (it: Item): boolean => (!it.step || (p.get(it.id + STEP) ?? 0) >= stepThreshold)
         && (sentAt > 1 || !it.send || it.strength < strongMin || (p.get(it.id + SENT) ?? 0) >= sentAt);
       // 不封顶的话会按强的挂上的页：照旧不占 maxPages
@@ -400,7 +421,8 @@ export class NoteAssociator {
       };
       const all = cands
         .map((page) => { const hits = hitsOf(page.ids[0]!); const own = p.get(page.ids[0]!) ?? 0; return { page, hits, own, p: Math.max(own, ...hits.map((h) => h.p)) }; })
-        .filter((c) => (c.own >= threshold || c.hits.length > 0) && !taken?.has(c.page.ids[0]!))
+        .filter((c) => (c.own >= threshold || c.hits.length > 0) && !taken?.has(c.page.ids[0]!)
+          && !(coverless && !c.hits.length) && !(cold?.has(c.page.ids[0]!) && !strongPage(c.page)) && !inTask?.has(c.page.ids[0]!))
         .sort((a, b) => b.p - a.p);   // 同分保持粗筛的先后
       const loud = all.filter((c) => c.hits.some((h) => h.strong));
       const quiet = all.filter((c) => !loud.includes(c) && exempt.has(c.page.ids[0]!));   // 强教训贴够了的页：还够格挂就挂在最后，不占名额
@@ -413,7 +435,15 @@ export class NoteAssociator {
       return skip(first.why);
     }
     let { cands, r } = first;
-    let picked = pick(cands, first.items, r.p);
+    // 开工页：开工本里概率最高、过门槛的一张（同分取书架上靠前的），钉在最前；它不再按门槛挂（不占 maxPages）
+    const pinOf = (kaigong: Page[], p: Map<string, number>): { page: Page; p: number } | null => {
+      let best: { page: Page; p: number } | null = null;
+      for (const page of kaigong) { const x = p.get(page.ids[0]!) ?? 0; if (x >= threshold && (!best || x > best.p)) best = { page, p: x }; }
+      return best;
+    };
+    const unpinned = (cs: Page[], pin: { page: Page } | null): Page[] => (pin ? cs.filter((c) => c !== pin.page) : cs);
+    let pin = pinOf(first.kaigong, r.p);
+    let picked = pick(unpinned(cands, pin), first.items, r.p);
     let tokens = r.tokens;
     let usedP = r.p;
     // 这句话单独一页都没过（「这几个都不够好」没说在讲什么）：带上她刚说的几句再判一次；纠正题只看这句话本身，不再问。
@@ -421,20 +451,26 @@ export class NoteAssociator {
       const again = await round(`${o.context}\n${topic}`, left(), [], true);
       if (again.ok) {
         tokens += again.r.tokens;
-        const p2 = pick(again.cands, again.items, again.r.p);
-        if (p2.length) { picked = p2; cands = again.cands; usedP = again.r.p; }
+        const pin2 = pinOf(again.kaigong, again.r.p);
+        const p2 = pick(unpinned(again.cands, pin2), again.items, again.r.p);
+        if (p2.length) { picked = p2; cands = again.cands; usedP = again.r.p; pin = pin2 ?? pin; }
       }
     }
     // 开始做一件事：同一件事上次她翻过的页（判断没挑上的也带上，判断说不准正是要防的；判断失败的那 2% 不带）
     // （没开的时候不算挂过的页：blocked 要扫一遍中央记忆，开始做时判断已经用掉了大半时限）
+    // 开工页提到的页（learn_link 的 ref 线；开工页刚改过、表里还没有就当场从原文算），不问判断；已经按门槛挂上的不重列
+    const linked = pin ? this.linkedOf(pin.page, new Set(picked.map((c) => c.page.ids[0]!)), P("assoc.pinLinks")) : [];
     const carry = o.binding === "on_it" && !replay && topicVec && P("assoc.carryCos") <= 1 && P("assoc.carryMax") > 0
-      ? this.carryFor(topicVec, o.taskId, P, new Set([...picked.map((c) => c.page.ids[0]!), ...this.blocked(o.region, o.binding, P)]))
+      ? this.carryFor(topicVec, o.taskId, P, new Set([...picked.map((c) => c.page.ids[0]!), ...(pin ? [pin.page.ids[0]!] : []), ...linked.map((l) => l.ids[0]!), ...this.blocked(o.region, o.binding, P)]))
       : null;
     // 页里有对得上的条目：贴那几条（11-03 教训级别）；没有的话，开始做一件事时最像的那页把做法的头几条直接贴出来
     // （只给封面她多半不翻：11-02 切换后头一个小时挂了 24 页、翻了 4 页）
-    const render = (sel: typeof picked, car: typeof carry): { pages: AssocResult["pages"]; text: string } => {
+    const render = (sel: typeof picked, car: typeof carry, pn: typeof pin): { pages: AssocResult["pages"]; text: string } => {
       const carried = car?.pages ?? [];
+      const links = pn ? linked : [];
       const pages: AssocResult["pages"] = [
+        ...(pn ? [{ id: pn.page.ids[0]!, p: pn.p, pinned: true }] : []),
+        ...links.map((l) => ({ id: l.ids[0]!, p: 0, linked: true })),
         ...sel.map((c) => ({
           id: c.page.ids[0]!, p: c.p,
           ...(c.hits.length ? { hits: c.hits.map((h): Hit => ({ id: h.id, kind: h.kind, text: h.text, p: h.p, strength: h.strength, strong: h.strong })) } : {}),
@@ -459,8 +495,9 @@ export class NoteAssociator {
       });
       // 按是哪件事翻过的分开写（几件事各带了几页时，别把后一件的页说成前一件的）
       const carryLines = carried.flatMap((c, i) => [...(i === 0 || carried[i - 1]!.from !== c.from ? [carryHeader(c.from)] : []), coverLine(this.d.shelfDir, c.page)]);
+      const pinLines = pn ? [L.associate.pinHeader, coverLine(this.d.shelfDir, pn.page), ...(links.length ? [L.associate.pinLinksHeader, ...links.map((l) => coverLine(this.d.shelfDir, l))] : [])] : [];
       const show = pages.length && (cfg.inject || replay);
-      return { pages, text: show ? [...(loud.length ? [L.associate.loudHeader, ...loud] : []), o.binding === "on_it" ? L.associate.onItHeader : L.associate.header, ...lines.flat(), ...carryLines].join("\n") : "" };
+      return { pages, text: show ? [...(loud.length ? [L.associate.loudHeader, ...loud] : []), ...pinLines, ...(sel.length || carried.length ? [o.binding === "on_it" ? L.associate.onItHeader : L.associate.header] : []), ...lines.flat(), ...carryLines].join("\n") : "" };
     };
     // 记成这个脑区挂过（只算不挂时也记，统计才和真挂时一样）
     const mount = (pages: AssocResult["pages"]): void => {
@@ -469,8 +506,14 @@ export class NoteAssociator {
       const at = this.centralSeq();
       for (const pg of pages) map.set(pg.id, at);
       this.given.set(o.region, map);
+      if (o.taskId !== undefined) {
+        const t = this.taskGiven.get(o.region);
+        const tg = t && t.task === o.taskId ? t : { task: o.taskId, pages: new Set<string>() };
+        for (const pg of pages) tg.pages.add(pg.id);
+        this.taskGiven.set(o.region, tg);
+      }
     };
-    const out = render(picked, carry);
+    const out = render(picked, carry, pin);
     const base = { extra: extraOf(r.p), tokens, candidates: cands.length, asked: askedOf(usedP) };
     if (o.hold && !replay && out.pages.length) {
       // 先算不挂：不记、不算挂过；贴的那一刻 confirm，把这期间别的联想挂上的页去掉再记
@@ -481,7 +524,7 @@ export class NoteAssociator {
         used = true;
         const taken = this.blocked(o.region, o.binding, paramsNow(this.d.db));
         const car = carry && { pages: carry.pages.filter((c) => !taken.has(c.page.ids[0]!)) };
-        const now = render(picked.filter((c) => !taken.has(c.page.ids[0]!)), car);
+        const now = render(picked.filter((c) => !taken.has(c.page.ids[0]!)), car, pin && !taken.has(pin.page.ids[0]!) ? pin : null);
         mount(now.pages);
         return finish({ ...now, ...base, at: this.d.now(), ms, ...(now.pages.length ? {} : { skipped: "same" as const }) });
       };
@@ -508,6 +551,36 @@ export class NoteAssociator {
     const byId = new Map(this.d.shelf().pages.map((p) => [p.ids[0], p]));
     const lines = r.pages.flatMap((m) => { const p = byId.get(m.id); return p ? [L.associate.helperPageLine(join(this.d.cfg.root, p.rel), p.brief)] : []; });
     return { text: lines.length ? [L.associate.helperHeader, ...lines].join("\n") : "", pages: r.pages };
+  }
+
+  /**
+   * 开工页提到的页（#0116）：learn_link 里 a = 开工页的 ref 线，按次数多的在前；表里一条都没有（开工页刚改过、还没重算）就用 graph.ts 的
+   * 解析当场从原文算这一页。书架上没有、归档了的、skip 里的不要，最多 max 页
+   */
+  private linkedOf(pin: Page, skip: ReadonlySet<string>, max: number): Page[] {
+    if (max <= 0) return [];
+    try {
+      const shelf = this.d.shelf();
+      const id = pin.ids[0]!;
+      let refs = all<{ b: string; n: number }>(this.d.db, "SELECT b, n FROM learn_link WHERE kind = 'ref' AND a = ?", id).map((l) => ({ b: l.b, n: Number(l.n) }));
+      if (!refs.length) refs = refsOf(pin, pageIndex(shelf), (rel) => this.readPage(rel));
+      const byId = new Map(shelf.pages.filter((p) => !p.archived && p.ids[0]).map((p) => [p.ids[0]!, p]));
+      return refs.sort((x, y) => y.n - x.n || x.b.localeCompare(y.b))
+        .flatMap((l) => { const p = byId.get(resolveId(this.d.db, l.b)); return p && p !== pin && !skip.has(p.ids[0]!) ? [p] : []; })
+        .slice(0, max);
+    } catch (e) {
+      this.d.log.warn("note association: start page links failed", { error: String(e).slice(0, 200) });
+      return [];
+    }
+  }
+
+  /** 书架上一页的原文；读不到给 null */
+  private readPage(rel: string): string | null {
+    try {
+      return this.d.read ? this.d.read(rel) : readFileSync(join(this.d.cfg.root, rel), "utf8");
+    } catch {
+      return null;
+    }
   }
 
   /** 一页做法的头几条，缩进挂在封面下面；读不到页、没有做法就没有 */
@@ -635,6 +708,17 @@ export class NoteAssociator {
    * 这个脑区现在不能再挂的页：这个前缀里挂过的，叫醒（和别的时候）一律不再挂；干活的时刻（WORK）她又看了
    * remountTokens 的经历（中央记忆从挂的那一刻起又进了这么多 token）就能再挂
    */
+  /** The pages mid-work leaves out, as the night worked them out (COLD_KEY); none while midwork.coldDays is 0 or before the first night */
+  private coldSet(P: (name: string, fallback?: number) => number): Set<string> {
+    if (P("midwork.coldDays") <= 0) return new Set();
+    try {
+      const ids = (JSON.parse(kvGet(this.d.db, COLD_KEY) ?? "null") as { ids?: unknown } | null)?.ids;
+      return new Set(Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : []);
+    } catch {
+      return new Set();
+    }
+  }
+
   private blocked(region: string, binding: Binding, P: (name: string, fallback?: number) => number): Set<string> {
     const given = this.given.get(region);
     if (!given?.size) return new Set();

@@ -9,6 +9,23 @@
 // 有两条代码会拿来当条件用：people_i_know.keyBad 返回的话非空，才算「key 不对」；what_do_i_know.unreadable 要过 filter(Boolean) 才留在回话里——写成空字符串行为就变了，别的语言包也不能留空。
 // 加一个导出、或者在某个工具里加一条分支的字，要在 test/tooltext/calls.ts 里加一次调用，让逐字的锁（tools-text 测试）看得到。
 
+// src/speech/line.ts: the phone line's own two tools (#0099)
+export const hand_off = {
+  description: "把要查、要动手、要好好想的事交给自己去做。做完会回到这通电话；电话挂了就发 WhatsApp 给他。",
+  params: {
+    what: "要做什么：他的原话，加上你理解的",
+    why: "为什么、背景（可以不写）",
+    urgent: "他在电话里等着要结果就写 true",
+  },
+};
+
+export const end_call = {
+  description: "挂电话。只在他明确说再见、要挂了的时候用。",
+  /** With a reason (#0152; only the fast recipe and a runner are given this one) */
+  describedWithReason: "挂电话，要写理由：bye = 他说了再见、要挂了；done = 这通要办的事办完了，你已经在这一轮里说了收尾的话；nuisance = 对方是骚扰、推销、录音（只有替人办事的电话能用）。",
+  params: { reason: "bye、done 或 nuisance" },
+};
+
 export const jot_down = {
   description: "随手记一下：想法、发现、做出来的结果、想跟别人说的话。记下的你都会记得。",
   params: {

@@ -52,6 +52,10 @@ HH 只从 Claude Code 自己报出来的数里读用量（每一轮的限流读�
 
 找不到 `<id>` 这个命令，是因为 `./setup` 把它放进了 `~/.local/bin`，而这个目录不在你的 PATH 上。这时改用 `HH_CONFIG=~/HH/<id>/instance.json bin/hh console --pair`。
 
+## `npx human-harness` 最后 npm 打的提示
+
+你 Mac 上的 npm 不是最新版时，`npx` 最后可能会打几行 `npm notice`，说 npm 有新版本、怎么升级。这几行是 npm 自己的提示，不是 HH 的，可以不理：HH 不需要你升级 npm。
+
 ## setup 加的那一行 PATH
 
 `~/.local/bin` 不在 PATH 上时，setup 会问要不要加上。答「是」就在 `~/.zshrc` 末尾加一行（zsh，Mac 默认的 shell；bash 的话加在 `~/.bash_profile`，只有 `~/.profile` 时加在它里面）：

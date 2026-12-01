@@ -1,7 +1,6 @@
 // Settings → memory and learning, and the wizard's step for it (web/js/openai.js): the role's OpenAI key. One block on
 // both pages, so one group of words; the wizard's strings.json carries it beside its own
 export const openai = {
-  title: "记忆和学习",
   lead: "有 OpenAI key，它按意思找回记忆；笔记本（它把学到的做法一页页记在里面）也会在用得着时自己把那页翻出来。没有也能用，只是按字面找。",
   money: "OpenAI 按用量收费，记在你自己的 OpenAI 账号上：估算一天几美分到几十美分，笔记本的判断每天最多 {limit}。只是估算，以 OpenAI 的价目为准。",
   moneyNoLimit: "OpenAI 按用量收费，记在你自己的 OpenAI 账号上：估算一天几美分到几十美分，笔记本的判断每天有上限。只是估算，以 OpenAI 的价目为准。",

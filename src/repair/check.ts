@@ -19,7 +19,7 @@ export interface TestRun { ok: boolean; ms: number; tail: string; mode?: string 
 
 export const execRunner: Runner = (cmd, args, cwd) => {
   const t0 = Date.now();
-  // 测试跑在干净的环境里：她的 HH_CONFIG（真配置、真发消息）不能漏进去；npm/npx 用跑 hh 的这个 node（sudo 过来的 PATH 是主人账号的）
+  // 测试跑在干净的环境里：她的 HH_CONFIG（真配置、真发消息）不能漏进去；npm/npx 用跑 hh 的这个 node（sudo 过来的 PATH 是 autumn 的）
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("HH_")));
   env.PATH = `${dirname(process.execPath)}:${env.PATH ?? "/usr/bin:/bin"}`;
   const r = spawnSync(cmd, args, { cwd, env, encoding: "utf8", timeout: 20 * 60_000, maxBuffer: 64 * 1024 * 1024 });

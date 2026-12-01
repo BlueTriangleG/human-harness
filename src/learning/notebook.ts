@@ -30,6 +30,11 @@ export interface Lesson {
    * （11-05：没标的强教训一律能拦，两天拦了 21 次，20 次她原样重发）。和「动手时」可以一起写：「提醒：动手时、发之前」
    */
   send?: true;
+  /**
+   * 「拦词：词1/词2」（#0095）：强的、「提醒：发之前」的教训，发给主人的话里有其中一个词，短话也拿去核（不看 handover.minChars）；
+   * 最终回复也接上。没写、写空的没有
+   */
+  block?: string[];
 }
 
 /**
@@ -185,7 +190,14 @@ function parseLesson(raw: string, line: number): Lesson {
     ...strengthOf(f.strength),
     ...(step ? { step: true as const } : {}),
     ...(send ? { send: true as const } : {}),
+    ...blockOf(f.block),
   };
+}
+
+/** 「拦词：推广的钱/花完了」：按 / 切开，去空白，空的不要；一个都没有就不带 */
+function blockOf(raw: string | undefined): { block?: string[] } {
+  const words = [...new Set((raw ?? "").split(B.forms.page.blockSep).map((w) => w.trim()).filter(Boolean))];
+  return words.length ? { block: words } : {};
 }
 
 /** 「强度：4」「强度：4（11-03 升）」「强度：４」都认；两位数、别的不认（按 3 算） */
@@ -342,6 +354,8 @@ export interface Item {
   step?: { when: string };
   /** 教训的「提醒：发之前」：发给主人之前那道核对只拿这种强条目拦（见 Lesson.send） */
   send?: true;
+  /** 教训的「拦词」（见 Lesson.block） */
+  block?: string[];
   /** 强联想时挂的那一行：再带上犯过几次、最近哪天、主人的原话和页的路径 */
   loud: string;
 }
@@ -378,6 +392,7 @@ export function pageItems(p: Page, text: string | null, role: ItemRole): Item[] 
       strength: l.strength ?? 3,
       ...(l.step && when ? { step: { when } } : {}),
       ...(l.send ? { send: true as const } : {}),
+      ...(l.block ? { block: l.block } : {}),
       loud: L.notebook.loudLine(next ? clip(next) : L.notebook.loudLesson(clip(what!)), why, role.shelfDir, p.rel),
     });
   }

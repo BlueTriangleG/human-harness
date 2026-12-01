@@ -17,8 +17,8 @@ first line marked generated). Deploys need no npm and the page loads nothing fro
 Build as the role's user in the hh-fw mirror, then copy the output back into the worktree:
 
     hh-fw sh 'console-ui/build.sh'
-    cp /Volumes/HH/hh-fw/<mirror>/src/console/web/app/chat.{js,css} src/console/web/app/
-    cp /Volumes/HH/hh-fw/<mirror>/console-ui/app.sha256 console-ui/
+    cp /Volumes/Lan/hh-fw/<mirror>/src/console/web/app/chat.{js,css} src/console/web/app/
+    cp /Volumes/Lan/hh-fw/<mirror>/console-ui/app.sha256 console-ui/
 
 `build.sh` runs `npm ci --ignore-scripts` (exactly `package-lock.json`, no install scripts), `tsc`, `vite build`, and
 records the output's sha256 in `app.sha256`. `test/console-chat.test.ts` fails when the committed output differs from

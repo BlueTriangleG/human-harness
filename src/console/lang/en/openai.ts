@@ -2,7 +2,6 @@ import type { Strings } from "../zh.ts";
 import type { openai as zh } from "../zh/openai.ts";
 
 export const openai: Strings<typeof zh> = {
-  title: "Memory and learning",
   lead: "With an OpenAI key it finds memories by meaning, and its notebook (where it writes down, page by page, what it learns) brings up the page it needs by itself. Without one it still works, searching by words.",
   money: "OpenAI bills your own OpenAI account by use: an estimated few cents to a few tens of cents a day, and the notebook's judging stops at {limit} a day. An estimate; OpenAI's prices are what count.",
   moneyNoLimit: "OpenAI bills your own OpenAI account by use: an estimated few cents to a few tens of cents a day, and the notebook's judging has a daily cap. An estimate; OpenAI's prices are what count.",

@@ -1334,6 +1334,9 @@
   "recall search: a limit from the options": {
     "reply": "8f0714698fafddf4/1885"
   },
+  "recall search: a say given a channel reads as a note to whom, an unsent one too (the phone, #0099 step 4); input, note and sent rows as before": {
+    "reply": "804687df841b0d61/3065"
+  },
   "recall search: an empty query": {
     "reply": "e3b0c44298fc1c14/0"
   },
@@ -1475,6 +1478,9 @@
   "render events: the three levels, never active, pinned, brief": {
     "reply": "c8712f772438e545/984"
   },
+  "render fold: a region without recall is not told to recall the details (#0099 step 8)": {
+    "reply": "6e382e8263d4f243/4606"
+  },
   "render fold: brief header": {
     "reply": "9db831084f693b88/4459"
   },
@@ -1489,6 +1495,9 @@
   },
   "render fold: the fold mode with seqs": {
     "reply": "a24f6c17525211a4/4863"
+  },
+  "render full: a say the labeler gives a channel for reads as a note to whom (the phone, #0099 step 4); the other says are said": {
+    "reply": "0500941854f9d6bf/1598"
   },
   "render full: a small item limit cuts items and says where the whole is": {
     "reply": "2a1ae5dc9e050649/1648"
@@ -1666,6 +1675,9 @@
   },
   "sentBody: the head of a sent line is removed": {
     "reply": "c0183e0a7172dfef/30"
+  },
+  "speaker card: the line before the card of someone who @-ed her in a group and is only known by a display name": {
+    "reply": "8f8a3086e9c76687/147"
   },
   "timeLine: 03:30 is the small hours": {
     "reply": "7f109f2a4af80e0f/49"

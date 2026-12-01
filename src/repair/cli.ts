@@ -5,7 +5,7 @@
 //   hh fix audit [--json]                                         线上代码和部署的提交比（她本地改了什么）、仓库外敏感文件有没有在流程外变过
 //   hh fix log [--days N]  /  hh fix summary
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
@@ -35,6 +35,8 @@ import { appFaults, liveDrift, sensitiveDrift, sensitivePaths, stamp } from "./a
 import type { Stamp } from "./audit.ts";
 import { trusted } from "./approvals.ts";
 import { B, R } from "../lang/index.ts";
+import { registryFileOf } from "../persona/people.ts";
+import { peopleNames } from "./people.ts";
 
 export interface RepairEnv { cfg: Config; live: string; gitDir: string; checkDir: string; clone: string; guardDir: string; selfUid: number; role: RoleEntry; run?: Runner }
 
@@ -199,12 +201,19 @@ export async function repairCommand(argv: string[], env: RepairEnv): Promise<str
       return out.join("\n");
     }
     case "deploy": {
+      const peopleOk = option(args, "--people-ok");
       const target = args[0] ?? git(env.gitDir, ["rev-parse", "refs/heads/master"]);
+      // repair.peopleCheck (the role's instance): its own people list, read as the role when the check runs. Started by the
+      // team's hh-guard deploy (HH_DEPLOY_VIA=hh-guard): a hit says counts only, since the reply goes into a team session's
+      // output (hh-guard's own check has the detail); the role setting it only sees less, nothing gets past
+      const pc = env.cfg.repair?.peopleCheck;
+      const people = pc?.enabled ? { names: () => peopleNames(registryFileOf(env.cfg.workspace).read(), join(env.cfg.stateDir, "hh.db")), allow: pc.allow ?? [], named: process.env.HH_DEPLOY_VIA !== "hh-guard" } : undefined;
       const by = process.env.HH_DEPLOY_BY ?? R.cli.deployByDefault;
       const heavy = heavyLock(rules, R.cli.deployHeavyLockLabel(target.slice(0, 7), by));
       const res = deploy({
         live: env.live, stateDir: env.cfg.stateDir, gitDir: env.gitDir, checkDir: env.checkDir, guardDir: env.guardDir, target,
         by, selfUid: env.selfUid, dbPath: join(env.cfg.stateDir, "hh.db"), rules, owner: env.role.owner, authorEmail: env.role.author.email, user: env.role.user, ...(heavy ? { heavy } : {}),
+        ...(people ? { people } : {}), ...(peopleOk ? { peopleOk } : {}),
       }, { run, now: Date.now, spawnWatchdog: (a) => spawnWatchdog(a) });
       return res.text;
     }
@@ -228,7 +237,16 @@ export async function repairCommand(argv: string[], env: RepairEnv): Promise<str
         ...(deployed ? [] : [R.cli.auditNoDeployRecord]),
         // the role's own edits: not a fault — listed once with where they stand, the next deploy keeps them on a branch
         ...(live.length && deployed ? [R.cli.auditLocalEdits(live.length, deployed.commit.slice(0, 7), live.slice(0, 10).map((d) => R.cli.auditLiveFile(d.path, d.how === "changed" ? R.cli.auditFileChanged : d.how === "missing" ? R.cli.auditFileMissing : R.cli.auditFileExtra)).join(B.common.listSep) + (live.length > 10 ? B.common.listSep + "…" : ""))] : []),
-        ...sensitive.map((s) => R.cli.auditSensitiveChanged(s.path, s.was, s.now)),
+        ...sensitive.map((s) => {
+          // the app's writes of the config (src/config-write.ts): a file as the last of them left it is said to match it, with the
+          // keys written since the baseline was taken, as a note (the role can write the log too); otherwise it is said as before
+          const mine = readEvents(env.cfg.stateDir).filter((e) => e.kind === "config" && e.to === s.path);
+          const last = mine.at(-1);
+          if (!last?.sha256 || now.find((x) => x.path === s.path)?.sha256 !== last.sha256) return R.cli.auditSensitiveChanged(s.path, s.was, s.now);
+          const since = (() => { try { return statSync(basePath).mtimeMs; } catch { return 0; } })();
+          const keys = [...new Set(mine.filter((e) => Date.parse(e.t) >= since).flatMap((e) => e.keys ?? []))];
+          return R.cli.auditConfigByOwner(B.forms.auditAppConfig, s.path, keys.join(", "), last.t.slice(0, 16));
+        }),
         ...(appNote ? [appNote] : []),
       ];
       if (parts.length) appendEvent(env.cfg.stateDir, { kind: "audit", text: parts.join(B.common.listSep) });

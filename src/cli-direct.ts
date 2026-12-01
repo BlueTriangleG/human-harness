@@ -3,8 +3,8 @@
 // And hh lang status: what a language pack still lacks of its own (reads only the packs, no config);
 // hh outbound latin: the switch that lets Latin-only lines out for a while (outbound.latinLinesFile);
 // hh channels: how each channel is reached and what its bridge says of itself, and restarting a bridge.
-import { addChannel, bridgeFile, BRIDGE_APPS, removeChannel, whatsappAuth, type AddOptions } from "./channels/setup.ts";
-import { link, type Connect } from "../bridge/whatsapp/link.ts";
+import { addChannel, bridgeFile, BRIDGE_APPS, pairWhatsApp, removeChannel, restartBridge, type AddOptions } from "./channels/setup.ts";
+import type { Connect } from "../bridge/whatsapp/link.ts";
 import { services } from "./services/index.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,7 +17,6 @@ import { GatewayClient, readGatewayAuth } from "./gateway/client.ts";
 import type { GatewayCaller } from "./gateway/client.ts";
 import { openChannels } from "./channels/send.ts";
 import { bridgeSocket, bridgeStatus, type BridgeStatus } from "./channels/bridge.ts";
-import { bridgeRecord, stopRecorded } from "./repair/restart.ts";
 import { gatewayAuthFile } from "./channels/gateway.ts";
 import { Logger } from "./log.ts";
 import { Chrome } from "./browser/chrome.ts";
@@ -105,7 +104,7 @@ export async function channelsCommand(cfg: Config, argv: string[]): Promise<unkn
     return (await removeChannel(cfg, file, name, services())).join("\n");
   }
   if (what !== "restart" || !name || rest.length || !bridged(name)) throw new Error(B.cliDirect.channelsUsage);
-  return { restarted: stopRecorded(cfg.stateDir, bridgeRecord(name)) };
+  return { restarted: restartBridge(cfg.stateDir, name) };
 }
 
 /**
@@ -113,13 +112,10 @@ export async function channelsCommand(cfg: Config, argv: string[]): Promise<unkn
  * one login, one process. The code is printed for the person at the terminal as soon as WhatsApp gives it
  */
 export async function linkCommand(stateDir: string, channel: string, phone: string, o: { connect?: Connect; settleMs?: number; say?: (line: string) => void } = {}): Promise<string> {
-  if (await bridgeStatus(bridgeSocket(stateDir, channel), 2_000)) throw new Error(`the ${channel} bridge is running and holds the login: hh channels remove ${channel} first if it should be linked anew`);
-  const auth = whatsappAuth(stateDir, channel);
-  mkdirSync(join(stateDir, "channels"), { recursive: true, mode: 0o700 });
   const say = o.say ?? ((line: string) => console.log(line));
-  await link({
-    auth, phone, ...(o.connect ? { connect: o.connect } : {}), ...(o.settleMs === undefined ? {} : { settleMs: o.settleMs }),
-    say: (code) => say(`pairing code: ${code.replace(/^(.{4})(.{4})$/, "$1-$2")}\non the phone: WhatsApp > Settings > Linked devices > Link a device > "Link with phone number instead", then type the code. Waiting…`),
+  const auth = await pairWhatsApp(stateDir, channel, phone, {
+    ...(o.connect ? { connect: o.connect } : {}), ...(o.settleMs === undefined ? {} : { settleMs: o.settleMs }),
+    onCode: (code) => say(`pairing code: ${code.replace(/^(.{4})(.{4})$/, "$1-$2")}\non the phone: WhatsApp > Settings > Linked devices > Link a device > "Link with phone number instead", then type the code. Waiting…`),
   });
   const named = channel === BRIDGE_APPS.whatsapp!.channel ? "" : ` --name ${channel}`;
   return [`linked: the login is in ${auth}`, "next:",

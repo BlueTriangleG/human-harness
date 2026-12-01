@@ -85,7 +85,7 @@ runs `npm ci --ignore-scripts --omit=dev` there when nothing is installed or the
 also has `channelCheck(name, app)`: what the role's bridged channel still lacks (`docs/contracts/channels.md`).
 | `tools` | function tools (`handler(args, ctx)`) or command tools (`command({...})`); `regions` names which regions get each (default main and side). A tool's words from the language pack are given as functions (`description: () => T.x.description`, `shape: () => ({ … .describe(T.x.params.y) })`): they are read when the tools are built, in the role's language, not when the module is imported |
 | `senses` | the sense sources this module owns |
-| `hooks` | `situation` (a short part of the wake-up brief), `beforeSleep`, `wake`; each with its own time limit, a failure only leaves that part out |
+| `hooks` | `situation` (a short part of the wake-up brief), `beforeSleep`, `wake`, `reflect` (the module's facts of the day for the evening reflection's ledger, one a line; it gets the day); each with its own time limit, a failure only leaves that part out |
 | `timers` | `{ name, everyMs, run, standalone? }`: hhd runs them; a standalone one is a launchd job and hhd leaves it alone |
 | `processes` | long-running processes, recorded under the role's state directory; one that ends is started again 10 s later; its output goes to `<name>.log` in the module's state dir |
 | `env(config, role)` | variables of its own for everything of this module HH starts (and `env.json`, `env.sh`), worked out once from its config, so a script need not start a process to read it |

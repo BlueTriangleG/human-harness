@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>打电话</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "PingFang SC", sans-serif; background: #111; color: #eee;
+         display: flex; flex-direction: column; height: 100dvh; }
+  #subs { flex: 1; overflow-y: auto; padding: 20px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .line { max-width: 85%; padding: 10px 14px; border-radius: 16px; font-size: 18px; line-height: 1.45; }
+  .user { align-self: flex-end; background: #2b5fd9; }
+  .bot  { align-self: flex-start; background: #333; }
+  .note { align-self: center; color: #999; font-size: 14px; }
+  #status { text-align: center; color: #999; font-size: 15px; min-height: 22px; padding: 0 16px 8px; }
+  #btn { margin: 0 16px calc(20px + env(safe-area-inset-bottom)); height: 84px; border: 0; border-radius: 42px;
+         font-size: 26px; font-weight: 600; color: #fff; background: #1fa855; }
+  #btn.on { background: #d93b3b; }
+  #btn:disabled { opacity: .6; }
+</style>
+</head>
+<body>
+<div id="subs"></div>
+<div id="status"></div>
+<button id="btn">打电话</button>
+<script>
+// HH 的说话接口（#0099 第 2 步，协议见 PLAN-0099-step2.md §3.1）：上行 16k PCM16 二进制帧，下行 24k PCM16；
+// 文本帧是 JSON 事件。每一段音频前有一条 bot_chunk（编号、文字）；开始播一段就回报 played，插嘴时 HH 据此只记播到的。
+const IN_RATE = 16000, OUT_RATE = 24000;
+const HALF = new URLSearchParams(location.search).get('duplex') === 'half', TAIL = 0.3;
+const btn = document.getElementById('btn'), statusEl = document.getElementById('status'), subs = document.getElementById('subs');
+let ws = null, ctx = null, outDst = null, player = null, mic = null, proc = null, src = null, playHead = 0, playing = [], botLine = null, pinger = null, chunk = -1;
+const arrived = new Map();   // chunk → when its bot_chunk came (its first played says how long it waited to play: waitMs)
+
+function say(t) { statusEl.textContent = t; }
+function addLine(who, text) {
+  const d = document.createElement('div'); d.className = 'line ' + who; d.textContent = text;
+  subs.appendChild(d); subs.scrollTop = subs.scrollHeight; return d;
+}
+
+// 链接里 #c=<一次性码>：换成会话 cookie，再把码从地址栏抹掉
+(async () => {
+  const m = location.hash.match(/c=([0-9a-f]+)/);
+  if (!m) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  const r = await fetch('/auth', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: m[1] }) });
+  const why = r.ok ? '' : ((await r.json().catch(() => ({}))).why || '');
+  say(r.ok ? '可以打了' : why === 'origin' ? '这个地址还没登记，打不进来：在电脑上把它登记进 voice-origins，再刷新这一页（链接还能用）' : '这个链接用过了或者过期了');
+})();
+
+function downsample(f32, rate) {
+  const ratio = rate / IN_RATE, n = Math.floor(f32.length / ratio), out = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio), b = Math.min(f32.length, Math.floor((i + 1) * ratio));
+    let s = 0; for (let j = a; j < b; j++) s += f32[j];
+    const v = Math.max(-1, Math.min(1, s / Math.max(1, b - a)));
+    out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  return out;
+}
+
+function playPCM(buf, id) {
+  const i16 = new Int16Array(buf), f32 = new Float32Array(i16.length);
+  for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 0x8000;
+  const ab = ctx.createBuffer(1, f32.length, OUT_RATE); ab.copyToChannel(f32, 0);
+  const s = ctx.createBufferSource(); s.buffer = ab; s.connect(outDst);   // 经 <audio> 播，手机系统回声消除才管得到
+  const t = Math.max(ctx.currentTime + 0.05, playHead);
+  s.start(t); playHead = t + ab.duration;
+  s.id = id;
+  // 这一段开始播的时候告诉 HH（插嘴时它只记播到的）
+  const delay = Math.max(0, (t - ctx.currentTime) * 1000);
+  setTimeout(() => {
+    if (!ws || ws.readyState !== 1 || s.id === undefined || s.played) return;
+    s.played = true;
+    const at = arrived.get(id); arrived.delete(id);
+    ws.send(JSON.stringify({ type: 'played', chunk: id, ...(at !== undefined ? { waitMs: Math.round(performance.now() - at) } : {}) }));
+  }, delay);
+  playing.push(s); s.onended = () => { playing = playing.filter(x => x !== s); };
+}
+function clearPlayback() { playing.forEach(s => { s.id = undefined; try { s.stop(); } catch {} }); playing = []; playHead = 0; }
+
+function onText(raw) {
+  let m; try { m = JSON.parse(raw); } catch { return; }
+  switch (m.type) {
+    case 'ready': say('通了，说话吧' + (HALF ? '（她说话时你的麦克风会暂时关上）' : '')); btn.textContent = '挂断'; btn.classList.add('on'); btn.disabled = false; break;
+    case 'busy': say({ 'in-call': '正在通话中', load: '电脑现在太忙，过几分钟再打', off: '电话没开', cap: '今天的额度用完了' }[m.why] || '打不通'); break;
+    case 'wait': say('电脑有点挤，正在腾地方，稍等…'); break;
+    case 'user_speaking': say('在听…'); break;
+    case 'user': if (m.final) { addLine('user', m.text); botLine = null; } break;
+    case 'thinking': say('在想…'); break;
+    case 'bot_start': botLine = addLine('bot', ''); say(''); break;
+    case 'bot_chunk': chunk = m.chunk; arrived.set(m.chunk, performance.now()); if (!botLine) botLine = addLine('bot', ''); botLine.textContent += (botLine.textContent && !/[，。！？、；：]$/.test(botLine.textContent) ? ' ' : '') + m.text; subs.scrollTop = subs.scrollHeight; break;
+    case 'bot_end': botLine = null; break;
+    case 'clear': clearPlayback(); break;
+    case 'interrupted': botLine = null; break;
+    case 'handoff': addLine('note', '（去弄了）'); break;
+    case 'report': break;
+    case 'error': addLine('note', '（出了点问题：' + (m.detail || m.code) + '）'); break;
+    case 'hangup': say('已挂断'); break;
+  }
+}
+
+async function call() {
+  btn.disabled = true; say('正在接通…');
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  await ctx.resume();
+  outDst = ctx.createMediaStreamDestination();
+  player = new Audio(); player.autoplay = true; player.setAttribute('playsinline', ''); player.srcObject = outDst.stream;
+  player.play().catch(() => {});
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+  } catch (e) { say('没拿到麦克风：' + e.message); btn.disabled = false; return; }
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/call/ws'); ws.binaryType = 'arraybuffer';
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: 'hello', client: 'web', audio: { in: IN_RATE, out: OUT_RATE } }));
+    src = ctx.createMediaStreamSource(mic);
+    proc = ctx.createScriptProcessor(2048, 1, 1);
+    proc.onaudioprocess = e => {
+      if (ws && ws.readyState === 1) {
+        const pcm = downsample(e.inputBuffer.getChannelData(0), ctx.sampleRate);
+        if (HALF && ctx.currentTime < playHead + TAIL) pcm.fill(0);
+        ws.send(pcm.buffer);
+      }
+      e.outputBuffer.getChannelData(0).fill(0);
+    };
+    src.connect(proc); proc.connect(ctx.destination);
+    pinger = setInterval(() => ws && ws.readyState === 1 && ws.send('{"type":"ping"}'), 5000);
+    say('接通中…');
+  };
+  ws.onmessage = e => (typeof e.data === 'string' ? onText(e.data) : playPCM(e.data, chunk));
+  ws.onclose = () => hangup(statusEl.textContent || '已挂断');
+  ws.onerror = () => say('连接出错');
+}
+
+function hangup(msg) {
+  clearInterval(pinger); pinger = null;
+  if (ws) { const w = ws; ws = null; try { if (w.readyState === 1) w.send('{"type":"hangup"}'); w.close(); } catch {} }
+  if (proc) { proc.disconnect(); proc = null; } if (src) { src.disconnect(); src = null; }
+  if (mic) { mic.getTracks().forEach(t => t.stop()); mic = null; }
+  clearPlayback(); if (player) { player.pause(); player.srcObject = null; player = null; } outDst = null; if (ctx) { ctx.close(); ctx = null; }
+  btn.textContent = '打电话'; btn.classList.remove('on'); btn.disabled = false; say(msg || '已挂断');
+}
+
+btn.onclick = () => (ws ? hangup() : call());
+</script>
+</body>
+</html>

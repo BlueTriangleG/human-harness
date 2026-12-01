@@ -148,7 +148,7 @@ def test_jg_shrink_dup_and_reorder():
 def test_removed_lines_need_a_home():
     base = '# 关于 laolin\n\n## 他这个人\n- 喜欢拍星星（10-18 23:12）\n- 在 Example 上班（10-09）\n'
     prop = '# 关于 laolin\n\n## 他这个人\n- 喜欢拍星星（10-18 23:12）\n'
-    inp = '[10-18 23:12] laolin：想去拍银河\n'
+    inp = '[10-18 23:12] laolin：想拍星星\n'
     w = WS({'memory/laolin.md': base}, {'memory/laolin.md': prop}, input_md=inp)
     try:
         assert issues(w.lint(), 'inv-removed', 'error', 'memory/laolin.md'), '删了没归档要报'
@@ -168,7 +168,7 @@ def test_removed_lines_need_a_home():
 def test_unsure_is_binding():
     report = '# 报告\n\n## 拿不准\n- 关键词：三连、关注｜小禾有没有关注B站号｜xiaohe-us.md:45 有，今天材料里没找到\n'
     prop = '# 小禾\n\n## 她的事\n- 10-24 看了视频，三连还关注了我的号。\n- 10-24 好像三连了，关注拿不准。\n'
-    inp = '[10-24 18:04] 小禾：看到你的新视频太高兴了！！三连关注了\n'
+    inp = '[10-24 18:04] 小禾：你发视频了我为你开心！！三连关注了\n'
     w = WS({'memory/people/xiaohe.md': '# 小禾\n'}, {'memory/people/xiaohe.md': prop}, input_md=inp, report=report)
     try:
         l = w.lint()
@@ -249,8 +249,8 @@ def test_summary_rewrite_needs_new_jg():
         assert issues(w.lint(), 'inv-rewrite', 'error', rel), '没新经过改了简述要报'
     finally:
         w.close()
-    withnew = rewritten.replace('## 因果和判断', '- 2026-10-12 14:20 电脑端恢复。\n## 因果和判断')
-    w = WS({rel: THREAD}, {rel: withnew}, input_md='[10-12 14:20] 我：电脑端恢复了\n')
+    withnew = rewritten.replace('## 因果和判断', '- 2026-10-12 14:20 手机端恢复。\n## 因果和判断')
+    w = WS({rel: THREAD}, {rel: withnew}, input_md='[10-12 14:20] 我：手机端恢复了\n')
     try:
         assert not issues(w.lint(), 'inv-rewrite')
     finally:
@@ -281,18 +281,18 @@ def test_story_past_weeks_frozen():
 
 
 def test_speaker_and_hedge_and_claim():
-    people = '# 人物近况\n\n## TeaAddict（小红书）\n- 他是男生，他关注了你。\n'
-    inp = ('[10-13 13:26] 我：发了一段语音「票我帮你留好了 六六八八」\n'
-           '[10-13 13:32] laolin：「票我帮你留好了 六六八八」 还有这个啥意思\n'
+    people = '# 人物近况\n\n## MikuAddict（小红书）\n- 他是男生，他关注了你。\n'
+    inp = ('[10-13 13:26] 我：发了悄悄话语音「葱我帮你准备好了 三九三九」\n'
+           '[10-13 13:32] laolin：「葱我帮你准备好了 三九三九」 还有这个啥意思\n'
            '[10-18 18:18] 小禾：578\n')
     rel = 'memory/threads/感官层.md'
     base = '# 感官层\n## 经过\n- 2026-10-13 12:00 开始\n'
-    wrong = base + '- 2026-10-13 13:32 小红书 TeaAddict：他问「票我帮你留好了 六六八八 还有这个啥意思」\n'
-    right = base + '- 2026-10-13 13:32 laolin 问「票我帮你留好了 六六八八 还有这个啥意思」\n'
+    wrong = base + '- 2026-10-13 13:32 小红书 MikuAddict：他问「葱我帮你准备好了 三九三九 还有这个啥意思」\n'
+    right = base + '- 2026-10-13 13:32 laolin 问「葱我帮你准备好了 三九三九 还有这个啥意思」\n'
     w = WS({rel: base, 'memory/midterm/people.md': people}, {rel: wrong, 'memory/midterm/people.md': people}, input_md=inp)
     try:
         bad = issues(w.lint(), 'speaker', 'error', rel)
-        assert bad and 'TeaAddict' in bad[0]['msg'] and 'laolin' in bad[0]['msg'], bad
+        assert bad and 'MikuAddict' in bad[0]['msg'] and 'laolin' in bad[0]['msg'], bad
     finally:
         w.close()
     w = WS({rel: base, 'memory/midterm/people.md': people}, {rel: right, 'memory/midterm/people.md': people}, input_md=inp)
@@ -317,8 +317,8 @@ def test_speaker_and_hedge_and_claim():
 def test_facts_and_meta():
     rel = 'memory/threads/小红书账号.md'
     prop = THREAD.replace('10-12 被风控，10-24 发了自介视频。', '10-12 被风控，10-13 18:46 收到警告，10-24 发了自介视频，花了 30 刀。')
-    prop = prop.replace('## 因果和判断', '- 2026-10-24 20:30 核对日程。\n## 因果和判断')
-    w = WS({rel: THREAD}, {rel: prop}, input_md='[10-24 20:30] 我：核对了日程\n')
+    prop = prop.replace('## 因果和判断', '- 2026-10-24 20:30 核实互关。\n## 因果和判断')
+    w = WS({rel: THREAD}, {rel: prop}, input_md='[10-24 20:30] 我：核实了互关\n')
     try:
         l = w.lint()
         f = {(i['atom'], i['sev']) for i in issues(l, 'fact', file=rel)}
@@ -335,7 +335,7 @@ def test_facts_and_meta():
         assert issues(l, 'meta', 'error', rel), '最近进展哪都没有要报'
     finally:
         w.close()
-    self_md = '<!-- 写于 2026-10-25 03:00 -->\n# 这两天的我\n\n10-19 你搬了新家，10-24 发了第一条。\n'
+    self_md = '<!-- 写于 2026-10-25 03:00 -->\n# 这两天的我\n\n10-19 你开了新号，10-24 发了第一条。\n'
     w = WS({}, {'memory/midterm/self.md': self_md}, input_md='[10-24 17:37] 我：发了第一条\n')
     try:
         f = {(i['atom'], i['sev']) for i in issues(w.lint(), 'fact', file='memory/midterm/self.md')}
@@ -393,10 +393,10 @@ def test_report_block_and_json():
 
 def test_superseded_part_not_checked():
     """「以前 X → 现在 Y」：X 是被改掉的旧说法，不算这一行在断言 X。"""
-    report = '# 报告\n\n## 拿不准\n- 关键词：Bose、Westfield｜型号和地点是不是她说的｜原话里没有\n'
+    report = '# 报告\n\n## 拿不准\n- 关键词：Bose、Chadstone｜型号和地点是不是她说的｜原话里没有\n'
     prop = ('# 小禾\n\n## 她的事\n'
             '- 2026-10-18 下午买到耳机了，578（她说的：「我买到耳机了」）。型号是推断，拿不准。\n'
-            '- 更正 10-25：以前这里写成「在 Westfield 买了 Bose QC Ultra 2 代（她说）」→ 现在按她 10-18 18:18 的原话改成上一行。\n')
+            '- 更正 10-25：以前这里写成「在 Chadstone 买了 Bose QC Ultra 2 代（她说）」→ 现在按她 10-18 18:18 的原话改成上一行。\n')
     inp = '[10-18 18:18] 小禾：我买到耳机了\n[10-18 18:18] 小禾：578\n'
     w = WS({'memory/people/xiaohe.md': '# 小禾\n'}, {'memory/people/xiaohe.md': prop}, input_md=inp, report=report)
     try:
@@ -779,7 +779,7 @@ def test_lint_retired_files_not_resident():
         files = {'memory/laolin.md': base}
         if active:
             files[RETIRED_FLAG] = '# 退役的 laolin.md\n'
-        w = WS(files, {'memory/laolin.md': prop}, input_md='[10-18 23:12] laolin：想去拍银河\n')
+        w = WS(files, {'memory/laolin.md': prop}, input_md='[10-18 23:12] laolin：想拍星星\n')
         try:
             got = issues(w.lint(), 'inv-removed', 'error', 'memory/laolin.md')
             assert bool(got) is (not active), (active, got)

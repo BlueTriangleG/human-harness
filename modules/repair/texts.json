@@ -9,5 +9,8 @@
   "head": "Weekly tool check (automatic; only the versions were looked at, nothing was upgraded):",
   "tailNew": "Ask {owner} before upgrading what can be upgraded.",
   "tailNone": "Nothing needs upgrading.",
-  "failed": "The weekly tool check did not finish: {error}"
+  "failed": "The weekly tool check did not finish: {error}",
+  "reflectLine": "Bug book: {line}",
+  "reflectMore": "Bug book: {n} more with the day's date",
+  "reflectNone": "Bug book: no entry with the day's date"
 }

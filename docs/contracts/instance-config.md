@@ -104,6 +104,7 @@ The role's own scripts hand events to the framework; the contract is [senses.md]
 | `schedule.focusSlots` | Start times ("HH:MM") of the daily focus periods; the night ends at the first. | `["07:30","09:00","13:00","18:00"]` |
 | `schedule.focusMinutes` | Length of each focus period. | `30` |
 | `schedule.nightSleep` | When the night's consolidation begins ("HH:MM"). Not before 02:00: the organizer marks a day done only after 02:00 the next morning (sleep_digest.py, NIGHT_START), so a night that starts earlier is put off to the next one every time, and the day waits a day. | `03:00` |
+| `schedule.reflect` | The evening reflection: `{enabled, leadMinutes, minutes, minMinutes, file}`. With `enabled`, `leadMinutes` before `nightSleep` the role gets a stretch of focus (`minutes` long) to go through its own list (`file` in the workspace, one `- topic` a line; `hh reflect topics` prints it, `--set` replaces it), look back at the last reflection's next steps and write the day's page next to the list. It waits while the role is busy or on a call, starts late with what is left, and is skipped when fewer than `minMinutes` are left. New roles have it on. | off; 15, 10, 3, `reflect/topics.md` |
 | `schedule.morning` | When the night ends if `focusSlots` is empty. | unset (`07:30`) |
 | `sleep.pendingDays` | Command (argv, run in the workspace, no shell, 60 s at most) that prints the days waiting for consolidation, one `YYYY-MM-DD` per line, earliest first. Unset: the night module's `sleep_digest.py pending`. | unset |
 | `sleep.organizer.*` | The guide the night's organizer follows: `guide` (file), `firstStep`, `lastStep`, `state` (file), `apply` (script), `recallNote`, `eventNote`. The framework only names them in the organizer's instruction. See [night.md](night.md). | unset |
@@ -194,6 +195,7 @@ Tags: **[legacy]** exists for an older setup's history or a rollback path: leave
 | `kernel.allowedTools`, `kernel.claudeExecutable` | `[]`, `null` | Tools allowed without asking; path of the `claude` executable (`null` = the SDK's). |
 | `kernel.builtinTools` | Agent, Bash, Edit, EnterWorktree, ExitWorktree, ListAgents, Monitor, Read, SendMessage, Skill, TaskStop, ToolSearch, WebFetch, WebSearch, Write | The kernel's own tools every region gets (a region whose spec names its own list gets that one). Nothing outside the list is given: a tool the kernel adds later does not appear by itself, and the MCP servers of the signed-in account are never loaded. A role that needs one more names the whole list in its instance config. |
 | `kernel.env`, `kernel.mcpServers` | `{}`, `{}` | Environment given to every kernel session (and the role's shell commands); extra MCP servers attached to every region. Roles whose scripts or tools need them write these. |
+| `kernel.tellLoginLost` | `true` | When the Claude login stops working (two main turns running turned down on it), HH says so to the owner itself, once a loss, on the first channel that reaches them. `false`: it does not; the console's status still shows it (`claudeAuth`). |
 
 ### `memory`
 

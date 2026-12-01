@@ -62,5 +62,8 @@
   "remindUsage": "提醒：focus.py 里提醒的那一段（专注时段那部分已经由 hhd 的作息取代，没有搬；排提醒的 remind/ls/rm 走的是\nOpenClaw 的定时任务，也没有搬，HH 有自己的 remind 工具）。\n\n  remind.py fire --text 文字 [--set 时间]   定时任务到时间时调：把提醒放进队列，叫感官层马上看一眼\n  remind.py due                             感官层的 remind 源：列出最近一天到时间的提醒\n",
   "senseNote.quota": "Claude 的 5 小时额度快重置了还剩很多 / 睡前提醒派夜里的活",
   "senseNote.budget": "周额度节奏落后（浪费）或超前（烧太快）",
-  "senseNote.remind": "定时任务放进来的提醒到时间了"
+  "senseNote.remind": "定时任务放进来的提醒到时间了",
+  "noRound": "还没跑过一轮（hhd 每 20 秒跑一轮）",
+  "fresh": "上一轮在 {min} 分钟前",
+  "stale": "上一轮在 {min} 分钟前；本该每 20 秒跑一轮"
 }

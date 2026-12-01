@@ -1,0 +1,5 @@
+{
+  "wizardAbout": "A notebook the role keeps and looks things up in as it works.",
+  "meaning": "pages are found by meaning (OpenAI key)",
+  "words": "no OpenAI key: pages are found by their words only (hh openai set adds one, to find them by meaning)"
+}

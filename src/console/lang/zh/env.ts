@@ -1,0 +1,26 @@
+// Settings → environment (web/js/env.js): the groups and states around HH's own sentences for each item (src/env.ts),
+// and the red bar's words for a broken one
+export const env = {
+  title: "环境",
+  open: "去看",
+  close: "收起",
+  copy: "复制",
+  copied: "复制好了",
+  state: { ok: "好", setup: "要设置", broken: "坏了", unknown: "不知道", off: "关着", manage: "渠道" },
+  unchecked: "没查",
+  check: "点了才查（{time}）",
+  checking: "在查（{time}）…",
+  again: "全部再查一次（{time}）",
+  secs: "约 {n} 秒",
+  aMinute: "可能要一分钟",
+  offMore: "另有 {n} 个模块关着（展开）",
+  offLess: "收起关着的模块",
+  checkedLight: "{time} 查的。要起程序、上网才知道的几项没查。",
+  checkedAll: "{time} 全部查过。",
+  failed: "读不出来：控制台没回话。",
+  barMore: "{text}（还有 {n} 项）",
+  groups: {
+    A: "思考", B: "记忆和学习", C: "渠道", D: "这台电脑的权限", E: "程序和工具",
+    F: "模块", G: "服务", H: "版本和更新", I: "基本设置", J: "存放和备份",
+  },
+};

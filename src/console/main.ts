@@ -2,6 +2,7 @@
 //   HH_CONSOLE_PORT  port (127.0.0.1 only); the instance must give it
 //   HH_CC_DIR        folder of the helper sessions; default is where the role's helpers module keeps them, and with the module off the helpers panel is not shown
 import { existsSync } from "node:fs";
+import { claudeEnv, roleClaude } from "./routes/claude.ts";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,7 @@ import { consoleUsageCache, loadConfig, requireInstance, roleNames } from "../co
 import { B, setLang } from "../lang/index.ts";
 import { teamDirsOf } from "../metrics/numbers.ts";
 import { createConsole } from "./server.ts";
+import { envReadout } from "../env.ts";
 import { loadWeb } from "./web.ts";
 import { defaultLang, isLang, translator } from "./lang/index.ts";
 import { runtimeFactsOf, runtimeNote, MEMORY_FILES, memoryFrame } from "../persona/persona.ts";
@@ -26,6 +28,8 @@ import { talkOf } from "./owner.ts";
 import { services } from "../services/index.ts";
 
 const cfg = loadConfig();
+/** the config as its file says now: what the owner changed in the page shows at once (hhd takes it up when it restarts) */
+const fresh = (): typeof cfg => { try { return loadConfig(); } catch { return cfg; } };
 try { requireInstance(cfg); } catch (e) { noteEntryFailure(e, "console"); throw e; }
 setLang(cfg.lang, roleNames(cfg));   // 她那边的字（记忆层的话）按她的语言取：控制台要认出其中几句（packtext.ts）
 const port = Number(process.env.HH_CONSOLE_PORT);
@@ -97,6 +101,16 @@ const server = createConsole({
     ...(cfg.learning.shelfFile ? { shelfFile: cfg.learning.shelfFile } : {}),
   },
   openai: { stateDir: cfg.stateDir, tz: cfg.schedule.timezone, dailyUsd: cfg.learning.dailyUsd },
+  // the Claude Code the role thinks with, in its environment: its login, and signing in again
+  claude: { exe: roleClaude(cfg.kernel.claudeExecutable), env: claudeEnv(cfg.kernel.env) },
+  // what the role needs around it (settings → environment), read here: hhd not answering is one of the things it says
+  env: { read: (r) => envReadout(fresh(), { ...r, self: "console" }) },
+  // the instance config the owner changes from the page (only through config-write's list), and reads back at once
+  config: { load: fresh },
+  // its channels over a bridge: connected, paired, restarted, disconnected, a login deleted (src/channels/manage.ts)
+  channels: { load: fresh },
+  // this machine's HH upgraded from npm, or the kept one back (when npx installed it)
+  upgrade: { where: { stateDir: cfg.stateDir } },
 });
 server.listen(port, "127.0.0.1", () => {
   markConsole(cfg.stateDir, process.pid);   // a deploy restarts this role's console by this record, not by command line

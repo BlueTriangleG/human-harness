@@ -37,5 +37,6 @@
   "networkError": "网络错误：%s",
   "wizardTitle": "表情包",
   "wizardAbout": "收集表情包，按心情挑一张发。",
-  "wizardHow": "要装 ffmpeg（brew install ffmpeg）。"
+  "wizardHow": "要装 ffmpeg（brew install ffmpeg）。",
+  "count": "{total} 张表情，收件箱里 {inbox} 张在等"
 }

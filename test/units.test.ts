@@ -106,7 +106,11 @@ test("basal: 认领冲突、释放、唯一出口", () => {
   const specs = regionSpecs(loadConfig());
   const by = (id: string) => specs.find((s) => s.id === id)!;
   assert.equal(outletDecision(by("main"), "message", { message: "长长的话" }), undefined);
-  assert.ok(outletDecision(by("side-1"), "message", { message: "嗯" }));
+  assert.equal(outletDecision(by("side-1"), "message", { message: "长长的一句话".repeat(20) }), undefined, "副线只放行 message");
+  assert.equal(by("side-1").outlet, "message");
+  assert.ok(by("side-1").tools.includes("message"));
+  assert.ok(!by("side-1").tools.includes("sticker"));
+  assert.ok(!by("hippocampus").tools.includes("message") && outletDecision(by("hippocampus"), "message", {}));
   assert.equal(outletDecision(by("speech"), "message", { message: "嗯嗯我看看" }), undefined);
   assert.ok(outletDecision(by("speech"), "message", { message: "x".repeat(SHORT_REPLY_MAX + 1) }));
   assert.equal(outletDecision(by("side-1"), "jot_down", {}), undefined);
@@ -381,7 +385,7 @@ test("recall: --who 只算那个人说的话，我自己说的、记的、发出
   assert.match(recallCentral(db, ["search", "眼白", "--who", "我"], o), /重画/);
 });
 
-test("recall 工具：中央记忆里有结果时，原话库里更早的原话也一起给（10-31「简直没法看」被自己的笔记挡住）", async () => {
+test("recall 工具：中央记忆里有结果时，原话库里更早的原话也一起给（10-31「简直一坨」被自己的笔记挡住）", async () => {
   const cfg = loadConfig();
   const main = regionSpecs(cfg).find((s) => s.id === "main")!;
   const asked: Array<{ q: string; who?: string; o?: unknown }> = [];
@@ -389,15 +393,15 @@ test("recall 工具：中央记忆里有结果时，原话库里更早的原话�
     regionId: "main", workspace: "/ws", python: "py", sendDryRun: true, timezone: "UTC", sideThreads: 2,
     run: async () => ({ code: 0, stdout: "{}", stderr: "" }), now: () => T0, note: () => {}, start: async () => "好。", finish: () => "好。", setBar: () => "好。",
     thinkItOver: () => "ok", schedule: () => 1, recordSend: () => {},
-    recallLocal: (args: string[]) => (args[0] === "search" ? "#297 [10-28 23:34] 我记：「简直没法看」" : args[0] === "day" ? "#9 [10-28 09:00] 我记：早上的笔记" : ""),
-    recallQuotes: async (q: string, who?: string, o?: unknown) => { asked.push({ q, ...(who ? { who } : {}), o }); return "q5626 [10-28 08:00] ada：我看你这次图修的简直没法看"; },
-    recallQuotesDay: () => "q5626 [10-28 08:00] ada：我看你这次图修的简直没法看",
+    recallLocal: (args: string[]) => (args[0] === "search" ? "#297 [10-28 23:34] 我记：「简直一坨」" : args[0] === "day" ? "#9 [10-28 09:00] 我记：早上的笔记" : ""),
+    recallQuotes: async (q: string, who?: string, o?: unknown) => { asked.push({ q, ...(who ? { who } : {}), o }); return "q5626 [10-28 08:00] ada：我看你这次脸调的简直一坨"; },
+    recallQuotesDay: () => "q5626 [10-28 08:00] ada：我看你这次脸调的简直一坨",
   } as unknown as ToolContext;
   const recall = buildTools(ctx, main.tools).find((t) => t.name === "recall")!;
-  const s = String(await recall.handler({ args: ["search", "简直没法看", "--who", "ada"] }));
+  const s = String(await recall.handler({ args: ["search", "简直一坨", "--who", "ada"] }));
   assert.match(s, /#297/);
   assert.match(s, /q5626/);
-  assert.deepEqual(asked, [{ q: "简直没法看", who: "ada", o: { olderOnly: true } }], "中央记忆已经找到的，原话库只补更早的（逐字），不重复");
+  assert.deepEqual(asked, [{ q: "简直一坨", who: "ada", o: { olderOnly: true } }], "中央记忆已经找到的，原话库只补更早的（逐字），不重复");
   const d = String(await recall.handler({ args: ["day", "2026-10-28"] }));
   assert.match(d, /早上的笔记/);
   assert.match(d, /q5626/);

@@ -1,0 +1,36 @@
+import type { Strings } from "../zh.ts";
+import type { signin as zh } from "../zh/signin.ts";
+
+export const signin: Strings<typeof zh> = {
+  now: "{me} thinks with: {login}",
+  kind: {
+    subscription: "your Claude subscription{plan}",
+    console: "an Anthropic Console account",
+    other: "another kind of login",
+    none: "no login (it is signed out)",
+    unknown: "a login that could not be read (it said: {said})",
+  },
+  plan: " ({plan})",
+  failing: "Claude Code keeps refusing its turns: the login has stopped working.",
+  barOut: "Claude is signed out: {me} cannot think until you sign in again.",
+  barFailing: "Claude keeps refusing {me}'s login: {me} cannot think until you sign in again.",
+  barButton: "Sign in again",
+  again: "Sign in again",
+  console: "Sign in with an Anthropic Console account instead",
+  starting: "Starting Claude Code's sign-in…",
+  openLink: "Open the sign-in page",
+  linkHint: "Sign in there with the account {me} should use. If the page then shows a code, paste the whole of it here:",
+  code: "The code from the sign-in page",
+  send: "Send the code",
+  sending: "Handing it the code…",
+  browser: "A browser should have opened the sign-in page: finish there, and this page follows.",
+  stop: "Stop",
+  done: "Signed in again: {me} now thinks with {login}.",
+  hhdLater: "HH has not got through with it yet; it tries again within five minutes.",
+  failed: "The sign-in did not finish: {said}",
+  failedPlain: "The sign-in did not finish.",
+  badLink: "The sign-in command gave a link that is not Claude's sign-in page, so it was stopped.",
+  timeout: "Ten minutes passed without finishing, so the sign-in was stopped.",
+  cancelled: "Stopped.",
+  note: "This is Claude Code's own sign-in; one not finished leaves the current login as it is. HH sees no password or token, and keeps neither the link nor the code.",
+};

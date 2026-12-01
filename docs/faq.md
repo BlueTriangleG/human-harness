@@ -100,6 +100,12 @@ works once, within a minute: if it opened in the wrong browser, switch the defau
 If the `<id>` command is not found, `./setup` put it in `~/.local/bin`, which is not on your PATH: use
 `HH_CONFIG=~/HH/<id>/instance.json bin/hh console --pair`.
 
+## npm's notice at the end of `npx human-harness`
+
+When the npm on your Mac is not the newest, `npx` may end with a few `npm notice` lines saying a new version of npm is
+available and how to update it. Those lines are npm's own, not HH's, and you can ignore them: HH does not need you to
+update npm.
+
 ## The PATH line setup adds
 
 When `~/.local/bin` is not on your PATH, setup asks whether to add it. Yes puts one line at the end of `~/.zshrc` (zsh,

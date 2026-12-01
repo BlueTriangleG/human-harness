@@ -112,9 +112,10 @@ export async function getLocal(url: string, max = SUMMARY_MAX_BYTES, ms = 2000):
 /**
  * What a console tells anyone, unpaired (/api/summary): how the role is, never what it is about. Up, awake / asleep,
  * at work, the week's quota, the load guard's level, today's stops, refusals and blocks in the role's own time zone;
- * no topic, no words, no name. From the bodies of its own /api/status, /api/incidents and /api/load.
+ * no topic, no words, no name. From the bodies of its own /api/status, /api/incidents and /api/load, and how many of
+ * the things around it are broken (a count only).
  */
-export function summaryOf(st: unknown, inc: unknown, load: unknown, now: number): Record<string, unknown> {
+export function summaryOf(st: unknown, inc: unknown, load: unknown, now: number, needsYou = 0): Record<string, unknown> {
   const s = record(record(st).status);
   const i = record(inc), l = record(load);
   const hours = Array.isArray(i.hours) ? (i.hours as Array<Record<string, number | string>>) : [];
@@ -128,6 +129,10 @@ export function summaryOf(st: unknown, inc: unknown, load: unknown, now: number)
     quota: typeof quota === "number" ? quota : null, load: typeof l.level === "string" ? l.level : null,
     today: { stops: today("stops"), refusals: today("refusals"), blocks: today("blocks") },
     rulesErrors: Array.isArray(s.rulesErrors) ? s.rulesErrors.length : 0,
+    // its turns refused for its Claude login (hhd's claudeAuth): Human.app tells the owner once
+    signedOut: record(s.claudeAuth).failing === true,
+    // how many things around it are broken (settings → environment): Human.app marks the role as needing its owner
+    needsYou,
   };
 }
 
@@ -144,7 +149,7 @@ export function summaryFrom(v: unknown): Record<string, unknown> {
     up: s.up === true, alertness: word(s.alertness), nightRest: s.nightRest === true, focus: s.focus === true, busy: s.busy === true,
     quota: typeof s.quota === "number" && Number.isFinite(s.quota) ? s.quota : null,
     load: ["ok", "tight", "danger"].includes(s.load as string) ? s.load : null,
-    today: { stops: count(t.stops), refusals: count(t.refusals), blocks: count(t.blocks) }, rulesErrors: count(s.rulesErrors),
+    today: { stops: count(t.stops), refusals: count(t.refusals), blocks: count(t.blocks) }, rulesErrors: count(s.rulesErrors), signedOut: s.signedOut === true, needsYou: count(s.needsYou),
   };
 }
 

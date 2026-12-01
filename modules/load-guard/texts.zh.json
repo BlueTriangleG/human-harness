@@ -70,5 +70,12 @@
   "showLast": "最近一次自动减负：{what}",
   "senseNote.load": "电脑内存危险时自动减负了（关手机、结束最大的重活进程）",
   "wizardTitle": "负载把关",
-  "wizardAbout": "看着这台 Mac 的负载和内存，紧的时候先不做重活。"
+  "wizardAbout": "看着这台 Mac 的负载和内存，紧的时候先不做重活。",
+  "level": "负载 {level}，还剩 {mb} MB 余量",
+  "makeRoomStopped": "{owner}的电话打进来，为了腾出内存，结束了你的重活进程：{name}（pid {pid}，{gb}.{tenth}GB）。它没做完，是被停的，写出来的文件可能不完整：{cmd}",
+  "makeRoomPhone": "{owner}的电话打进来，重活都停了还不够，关掉了手机模拟器；30 分钟内感知层不会再自动开（你自己要用随时再开）",
+  "makeRoomEvent": "{did}",
+  "makeRoomBody": "{did}\n\n{brief}\n\n电话打进来时电脑吃紧，所以停了它来接电话。电话打完之前别重开；打完换个轻一点的做法，或者一件一件来。",
+  "makeRoomOk": "给电话腾出了地方（停了 {n} 个）。{brief}",
+  "makeRoomNo": "没能给电话腾出地方（停了 {n} 个，剩下的不是能停的）。{brief}"
 }

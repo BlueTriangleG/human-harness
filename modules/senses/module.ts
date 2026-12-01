@@ -85,8 +85,8 @@ export default defineModule({
   processes: [{ name: "watch", script: "scripts/senses_watch.py" }],
   async check(m) {
     const state = join(m.config.dataDir ? resolve(m.role.workspace, String(m.config.dataDir)) : m.stateDir, "state.json");
-    if (!existsSync(state)) return [{ status: "setup", text: "no round has run yet (hhd runs one every 20 seconds)" }];
+    if (!existsSync(state)) return [{ status: "setup", text: m.text("noRound") }];
     const age = Math.round((Date.now() - statSync(state).mtimeMs) / 60_000);
-    return [age <= 5 ? { status: "ok", text: `last round ${age} min ago` } : { status: "broken", text: `last round ${age} min ago; the pulse should run every 20 seconds` }];
+    return [age <= 5 ? { status: "ok", text: m.text("fresh", { min: age }) } : { status: "broken", text: m.text("stale", { min: age }) }];
   },
 });
