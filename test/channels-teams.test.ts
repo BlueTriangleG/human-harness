@@ -2,10 +2,11 @@
 // a lapsed sign-in, hh channels add teams and link teams, and the channel's self-check.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { htmlOf, placeOf, signIn, textOf, Tokens, Watch, type Fetch, type GChat, type GMessage } from "../bridge/teams/graph.ts";
-import { senseOf, teams } from "../bridge/teams/main.ts";
+import { imageAt, senseOf, teams } from "../bridge/teams/main.ts";
 import { addChannel, bridgeFile, BRIDGE_APPS, channelCheck, linkTeams } from "../src/channels/setup.ts";
 import { fromPack, G, T } from "../src/lang/index.ts";
 import { testConfig } from "./helpers.ts";
@@ -232,6 +233,13 @@ test("images: one sent goes inside the message (hosted content) with its text; a
   assert.equal(pdf.ok, false);
   assert.match(pdf.out, /png, jpg, gif/);
   assert.equal(calls.length, n, "nothing posted");
+  if (process.platform === "darwin") {   // a picture too big for a message goes made smaller, as a JPEG (macOS's sips)
+    const big = join(dir, "big.png");
+    execFileSync("/usr/bin/sips", ["-s", "format", "png", "-z", "1500", "1500", "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericDocumentIcon.icns", "--out", big], { stdio: "ignore" });
+    writeFileSync(big, Buffer.concat([readFileSync(big), Buffer.alloc(3 * 1024 * 1024)]));   // padding after the PNG's end: sips still reads it
+    const got = imageAt(big);
+    assert.ok(typeof got !== "string" && got.type === "image/jpeg" && got.data.length < 2 * 1024 * 1024, String(typeof got === "string" ? got : got.data.length));
+  }
 
   await ch.start((m) => said.push(m));
   await done;

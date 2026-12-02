@@ -7,7 +7,9 @@
 // (team, channel: keep to that team or that channel; unset, every channel it is in);
 // auth is the login file hh channels link teams writes (the refresh token, 0600); <name>.seen.json beside it is what the
 // watch has handed on.
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createConnection } from "node:net";
 import { dirname, extname, join } from "node:path";
 import { badTarget, runBridge, withAttachments } from "../../src/channels/bridge.ts";
@@ -21,6 +23,24 @@ export interface Own extends Allow, Where { clientId: string; auth: string; medi
 /** What can go inside a message: images, by their file's ending */
 const IMAGE: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif" };
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif" };
+/** Graph refuses a message much past a few MB (a 5.8 MB picture was a 400): a bigger image goes as a JPEG at most 2048 pixels a side */
+const MAX_IMAGE = 2 * 1024 * 1024;
+
+/** The image at path, ready to go inside a message: made smaller with macOS's sips when it is too big; a message why not when it cannot be */
+export function imageAt(path: string): Image | string {
+  const type = IMAGE[extname(path).toLowerCase()];
+  if (!type) return "Teams: only an image (png, jpg, gif) can go inside a message there, not other files";
+  let data: Buffer;
+  try { data = readFileSync(path); } catch { return `Teams: cannot read ${path}`; }
+  if (data.length <= MAX_IMAGE) return { data, type };
+  const dir = mkdtempSync(join(tmpdir(), "teams-image-")), out = join(dir, "small.jpg");
+  try {
+    execFileSync("/usr/bin/sips", ["-s", "format", "jpeg", "-Z", "2048", path, "--out", out], { stdio: "ignore", timeout: 60_000 });
+    const small = readFileSync(out);
+    return small.length <= MAX_IMAGE ? { data: small, type: "image/jpeg" } : "Teams: the image is too big to go inside a message, even made smaller";
+  } catch { return "Teams: the image is too big to go inside a message, and could not be made smaller"; }
+  finally { rmSync(dir, { recursive: true, force: true }); }
+}
 
 /** A round every ten seconds, and no faster than a second per channel watched (Graph throttles an app per organization) */
 const EVERY_MS = 10_000, PER_CHANNEL_MS = 1_000;
@@ -105,12 +125,8 @@ export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger
     },
     stop: async () => { running = false; },
     async send(m): Promise<Delivered> {
-      let image: Image | undefined;
-      if (m.media) {
-        const type = IMAGE[extname(m.media).toLowerCase()];
-        if (!type) return { ok: false, out: "Teams: only an image (png, jpg, gif) can go inside a message there, not other files" };
-        try { image = { data: readFileSync(m.media), type }; } catch { return { ok: false, out: `Teams: cannot read ${m.media}` }; }
-      }
+      const image = m.media ? imageAt(m.media) : undefined;
+      if (typeof image === "string") return { ok: false, out: image };
       const id = await watch.post(m.target, m.text, image);
       return id === null ? badTarget(m.target) : { ok: true, out: JSON.stringify({ messageId: id }) };
     },
