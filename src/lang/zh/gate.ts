@@ -150,3 +150,10 @@ export const outbound = {
   // ---- Refusals ----
   latinLineRefused: "没发出去：出口过滤把它当成了英文的过程说明（旁白）。原样重发还会被拦；要发就改成平常跟人说话的中文，或者不发。",
 };
+
+// bridge/teams/main.ts：Teams 频道里没有 @ 角色、也不在它帖子里的消息，交给闸门时那一行
+export const teams = {
+  heard: (who: unknown, where: unknown, text: unknown) => `${who} 在 ${where} 说：${text}`,
+  heardReply: (who: unknown, where: unknown, about: unknown, text: unknown) => `${who} 在 ${where} 回复「${about}」：${text}`,
+  answer: (channel: unknown, target: unknown) => `要回就用 message 发 ${channel}，target ${target}（回在那个帖子里）`,
+};

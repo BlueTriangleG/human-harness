@@ -156,8 +156,9 @@ public client flows" on, no redirect URI or secret, with the delegated permissio
 `ChannelMessage.Read.All` (admin consent), `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `User.ReadBasic.All`,
 `offline_access`, and `Chat.ReadWrite` for private chats. `channels link teams` prints a link and a code: sign in there as the role's account (its multi-factor
 step is a person's), and it keeps the refresh token in `<state>/channels/teams.auth` (0600). The bridge polls the channel
-every ten seconds, hears a post that @mentions the role and replies in threads it is in, from the people on
-`--group-allow`, and answers in the thread. With `--allow` (sign-in names, or `'*'` for anyone in the role's own
+every ten seconds. From the people on `--group-allow`, a post that @mentions the role and replies in threads it is in
+go to the role, which answers in the thread; the channel's other messages go to its gate, as WeChat's do through the
+senses: it is woken for the ones it would care about, and may answer them in their thread. With `--allow` (sign-in names, or `'*'` for anyone in the role's own
 organization) it also reads its private (1:1) chats and answers there; group chats are not read. Only then does it ask
 for `Chat.ReadWrite`: where people may not consent for themselves, an admin grants it to the app, and until then the
 bridge with `--allow` set is down (signed out) while one without it keeps the channel.

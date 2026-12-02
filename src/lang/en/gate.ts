@@ -119,3 +119,10 @@ export const rules = {
 export const outbound = {
   latinLineRefused: "Not sent: the outbound filter took it for a narration of the process in English. Sent again unchanged it will be held again; to send it, put it the way you ordinarily talk to this person, or do not send it.",
 };
+
+// bridge/teams/main.ts: a Teams channel message that neither @mentions the role nor is in its thread, as the gate gets it
+export const teams = {
+  heard: (who: unknown, where: unknown, text: unknown) => `${who} in ${where}: ${text}`,
+  heardReply: (who: unknown, where: unknown, about: unknown, text: unknown) => `${who} in ${where}, replying to "${about}": ${text}`,
+  answer: (channel: unknown, target: unknown) => `to answer in that thread: message, channel ${channel}, target ${target}`,
+};

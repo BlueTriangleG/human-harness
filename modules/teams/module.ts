@@ -1,6 +1,7 @@
 // The Teams channel: the bridge process (bridge/teams/main.ts) that watches one Teams channel as the role's own Microsoft
 // 365 account, as a launchd service outside hhd, and a self-check of the whole path. The bridge's code stays under
-// bridge/; this module only declares it. No tools, no manual, no senses: turning it on changes nothing the role reads.
+// bridge/; this module only declares it, and that the channel's messages heard in passing (the bridge hands them to the
+// gate, src "teams") are a chat source. No tools, no manual.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { defineModule, z } from "../../src/modules/api.ts";
@@ -21,4 +22,5 @@ export default defineModule({
     when: (m) => existsSync(join(m.role.stateDir, "channels", `${channel(m)}.json`)) && existsSync(join(m.role.stateDir, "channels", `${channel(m)}.auth`)),
   }],
   check: (m) => m.channelCheck(channel(m), "teams"),
+  senseKinds: { chat: ["teams"] },
 });

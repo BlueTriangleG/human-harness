@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { placeOf, signIn, textOf, Tokens, Watch, type Fetch, type GChat, type GMessage } from "../bridge/teams/graph.ts";
-import { teams } from "../bridge/teams/main.ts";
+import { senseOf, teams } from "../bridge/teams/main.ts";
 import { addChannel, bridgeFile, BRIDGE_APPS, channelCheck, linkTeams } from "../src/channels/setup.ts";
-import { fromPack } from "../src/lang/index.ts";
+import { fromPack, G } from "../src/lang/index.ts";
 import { testConfig } from "./helpers.ts";
 import { tmpDir } from "./tmp.ts";
 
@@ -63,13 +63,13 @@ test("a message's text: its HTML made plain, the role's own @mention taken out, 
   assert.equal(textOf('<p><at id="0">Frank</at> can you check <b>this</b> &amp; <at id="1">Bob</at>?</p><p>thanks</p>', [0]), "can you check this & Bob?\nthanks");
 });
 
-test("a poll hands on @mentions of the role and replies in its threads, from people allowed, once, never history or its own", async () => {
+test("a poll hands the role @mentions of it and replies in its threads, and hears the rest in passing; from people allowed, once, never history or its own", async () => {
   const { login, seen } = setup();
   let roots: GMessage[] = [msg("old", ALICE, '<at id="0">Frank</at> before it started', "2026-12-01T23:00:00Z", atMe())];
   const { f } = fake({ roots: () => roots });
   const allow = { allowFrom: [], groupAllowFrom: ["alice@example.com", "bob@example.com"] };
   const w = new Watch(f, new Tokens(f, "tenant-1", "app", login), place, allow, "teams", seen, () => START);
-  assert.deepEqual(await w.poll(), [], "what was there before the watch first ran is not handed on");
+  assert.deepEqual(await w.poll(), { say: [], heard: [] }, "what was there before the watch first ran is not handed on");
 
   roots = [
     msg("r1", ALICE, '<at id="0">Frank</at> what is on today?', "2026-12-02T01:00:00Z", { ...atMe(), replies: [
@@ -81,14 +81,19 @@ test("a poll hands on @mentions of the role and replies in its threads, from peo
     msg("sys", ALICE, "joined", "2026-12-02T01:08:00Z", { messageType: "systemEventMessage", ...atMe() }),
   ];
   const got = await w.poll();
-  assert.deepEqual(got.map((m) => m.messageId), ["r1", "r1-a"], "r2 is not the role's thread; carol is not allowed; system events are not messages; its own reply is not");
-  assert.deepEqual(got[0], { channel: "teams", text: "what is on today?", senderId: "alice@example.com", messageId: "r1", isGroup: true, conversationId: "thread:r1" });
-  assert.equal(got[1]!.replyToBody, "what is on today?", "a reply carries what its thread opened with");
-  for (const m of got) w.taken(m.messageId);
-  assert.deepEqual(await w.poll(), [], "handed on once");
+  assert.deepEqual(got.say.map((m) => m.messageId), ["r1", "r1-a"], "r2 is not the role's thread; carol is not allowed; system events are not messages; its own reply is not");
+  assert.deepEqual(got.say[0], { channel: "teams", text: "what is on today?", senderId: "alice@example.com", messageId: "r1", isGroup: true, conversationId: "thread:r1" });
+  assert.equal(got.say[1]!.replyToBody, "what is on today?", "a reply carries what its thread opened with");
+  assert.deepEqual(got.heard, [
+    { id: "r2", root: "r2", who: BOB, text: "lunch anyone?" },
+    { id: "r2-a", root: "r2", who: ALICE, text: "me", about: "lunch anyone?" },
+  ], "the rest of the channel is heard in passing, a reply with what it answers");
+  for (const m of got.say) w.taken(m.messageId);
+  for (const h of got.heard) w.taken(h.id);
+  assert.deepEqual(await w.poll(), { say: [], heard: [] }, "handed on once");
 
   const again = new Watch(f, new Tokens(f, "tenant-1", "app", login), place, allow, "teams", seen, () => START + 1e9);
-  assert.deepEqual(await again.poll(), [], "what was handed on, and when it first ran, outlive a restart");
+  assert.deepEqual(await again.poll(), { say: [], heard: [] }, "what was handed on, and when it first ran, outlive a restart");
 });
 
 test("a reply in a thread the role was @mentioned in partway is heard from then on", async () => {
@@ -99,7 +104,45 @@ test("a reply in a thread the role was @mentioned in partway is heard from then 
   ] })];
   const { f } = fake({ roots: () => roots });
   const w = new Watch(f, new Tokens(f, "t", "app", login), place, { allowFrom: [], groupAllowFrom: ["*"] }, "teams", seen, () => START);
-  assert.deepEqual((await w.poll()).map((m) => [m.messageId, m.text]), [["r1-a", "do you know?"], ["r1-b", "it is in the notes"]]);
+  const got = await w.poll();
+  assert.deepEqual(got.say.map((m) => [m.messageId, m.text]), [["r1-a", "do you know?"], ["r1-b", "it is in the notes"]]);
+  assert.deepEqual(got.heard.map((h) => h.id), ["r1"], "what came before the @mention was only heard in passing");
+});
+
+test("heard in passing: the last fifteen minutes, to hhd's gate as sense events, taken once hhd has them and offered again when it has not", async () => {
+  const { login, seen } = setup();
+  const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+  writeFileSync(seen, JSON.stringify({ from: ago(60), seen: [], threads: [] }));
+  const roots = [msg("r1", BOB, "lunch anyone?", ago(2), { replies: [msg("r1-a", ALICE, "me<br>too", ago(1))] }), msg("r0", BOB, "a while ago", ago(30))];
+  const { f } = fake({ roots: () => roots });
+  const got: Array<Array<Record<string, unknown>>> = [];
+  let down = true, roundDone = () => {}, goOn = () => {};
+  const round = () => new Promise<void>((r) => { roundDone = r; });
+  let done = round();
+  const ch = teams("teams", { ...place, clientId: "app", auth: login, allowFrom: [], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} }, {
+    fetch: f,
+    sense: async (events) => { got.push(events); if (down) throw new Error("hhd is not up"); },
+    wait: () => { roundDone(); return new Promise<void>((r) => { goOn = r; }); },
+  });
+  await ch.start(() => assert.fail("nothing here is put to the role"));
+  await done;
+  assert.deepEqual(got[0]!.map((e) => e.id), ["r1", "r1-a"], "half an hour old is history: not news to the gate");
+  assert.deepEqual(got[0]![1], {
+    src: "teams", id: "r1-a", conv: "agents", sender: ALICE, isGroup: true, mentionsMe: false,
+    text: G.teams.heardReply(ALICE, "agents", "lunch anyone?", "me / too"), do: G.teams.answer("teams", "thread:r1"),
+  });
+  const taken = () => (JSON.parse(readFileSync(seen, "utf8")) as { seen: string[] }).seen;
+  assert.deepEqual(taken(), ["r0"], "hhd did not take them: not taken");
+  down = false;
+  done = round();
+  goOn();
+  await done;
+  assert.deepEqual(got[1]!.map((e) => e.id), ["r1", "r1-a"], "offered again");
+  assert.deepEqual(taken(), ["r0", "r1", "r1-a"]);
+  await ch.stop();
+  goOn();
+  const long = senseOf("teams", "agents", { id: "x", root: "x", who: "Bob", text: "y".repeat(400) });
+  assert.equal(long.body, "y".repeat(400), "a long message: the line cut, the whole in the body");
 });
 
 test("posting: a reply goes to its thread and a new post to the channel, escaped; anything else is not a Teams target", async () => {
@@ -129,7 +172,7 @@ test("private chats, with allowFrom: every new message from people allowed (\"*\
   };
   const { f, calls } = fake({ chats: () => chats, chat: (id) => inChat[id] ?? [] });
   const w = new Watch(f, new Tokens(f, "tenant-1", "app", login), place, { allowFrom: ["*"], groupAllowFrom: ["*"] }, "teams", seen, () => START);
-  assert.deepEqual(await w.poll(), [], "a chat whose last message came before the watch is not read");
+  assert.deepEqual(await w.poll(), { say: [], heard: [] }, "a chat whose last message came before the watch is not read");
   assert.ok(!calls.some((c) => c.url.includes("/chats/c-old/")));
 
   chats = [
@@ -137,12 +180,12 @@ test("private chats, with allowFrom: every new message from people allowed (\"*\
     { id: "c-out", chatType: "oneOnOne", lastMessagePreview: inChat["c-out"]![0]! },
     { id: "c-group", chatType: "group", lastMessagePreview: inChat["c-group"]![0]! },
   ];
-  const got = await w.poll();
+  const got = (await w.poll()).say;
   assert.deepEqual(got.map((m) => m.messageId), ["a1", "a2"], "its own message is not handed on; someone from another organization is not heard; group chats are not read");
   assert.deepEqual(got[1], { channel: "teams", text: "and one more", senderId: "alice@example.com", messageId: "a2", isGroup: false });
   for (const m of got) w.taken(m.messageId);
   const reads = calls.length;
-  assert.deepEqual(await w.poll(), [], "handed on once");
+  assert.deepEqual(await w.poll(), { say: [], heard: [] }, "handed on once");
   assert.ok(!calls.slice(reads).some((c) => c.url.includes("/chats/c-alice/")), "a chat with no new last message is not read again");
 
   // answering: in the chat the person wrote from; to someone not heard from yet, Graph gives (or starts) the chat first

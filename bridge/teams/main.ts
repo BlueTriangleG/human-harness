@@ -1,21 +1,54 @@
 // The Teams bridge: one process that watches one Teams channel, and the private chats when allowFrom is set, as the role's own Microsoft 365 account (bridge/teams/graph.ts)
 // and serves it to hhd and hh send through src/channels/bridge.ts. No dependencies of its own: Graph over fetch.
+// What is put to the role (an @mention, its threads, its private chats) goes to hhd as a message; the channel's other
+// messages go to hhd's gate as sense events (docs/contracts/senses.md, src "teams"), which decides whether the role sees them.
 //   HH_CONFIG=<the role's config> node bridge/teams/main.ts [channel name, default teams]
 // Its own file <stateDir>/channels/<name>.json (0600): { tenant, clientId, team, channel, auth, allowFrom, groupAllowFrom };
 // auth is the login file hh channels link teams writes (the refresh token, 0600); <name>.seen.json beside it is what the
 // watch has handed on.
+import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
 import { badTarget, runBridge } from "../../src/channels/bridge.ts";
 import type { Channel, Delivered, InboundMessage } from "../../src/channels/types.ts";
 import type { Logger } from "../../src/log.ts";
-import { GraphError, scopesFor, Tokens, Watch, type Allow, type Fetch } from "./graph.ts";
+import { G } from "../../src/lang/index.ts";
+import { GraphError, scopesFor, Tokens, Watch, type Allow, type Fetch, type Heard } from "./graph.ts";
 
 export interface Own extends Allow { tenant: string; clientId: string; team: string; channel: string; auth: string; media?: string }
 
 const EVERY_MS = 10_000;
 
-export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger, "info" | "warn">, o: { fetch?: Fetch; wait?: (ms: number) => Promise<void> } = {}): Channel {
-  const f = o.fetch ?? fetch, wait = o.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+/** A sense event (docs/contracts/senses.md section 2) for a message heard in passing in the channel called where */
+export function senseOf(channel: string, where: string, h: Heard): Record<string, unknown> {
+  const flat = h.text.replace(/\s*\n\s*/g, " / "), cut = flat.length > 300;
+  const said = cut ? `${flat.slice(0, 300)}…` : flat;
+  return {
+    src: "teams", id: h.id, conv: where, sender: h.who, isGroup: true, mentionsMe: false,
+    text: h.about ? G.teams.heardReply(h.who, where, h.about, said) : G.teams.heard(h.who, where, said),
+    do: G.teams.answer(channel, `thread:${h.root}`), ...(cut ? { body: h.text } : {}),
+  };
+}
+
+/** Hand sense events to hhd (the control command sense, as hh sense does); settles once hhd has them */
+export function senseTo(socket: string): (events: Array<Record<string, unknown>>) => Promise<void> {
+  return (events) => new Promise((ok, fail) => {
+    const s = createConnection(socket);
+    let buf = "";
+    s.setTimeout(10_000, () => s.destroy(new Error("hhd did not answer")));
+    s.on("connect", () => s.write(`${JSON.stringify({ cmd: "sense", text: "", events })}\n`));
+    s.on("data", (c) => {
+      buf += String(c);
+      if (!buf.includes("\n")) return;
+      s.end();
+      const r = JSON.parse(buf.slice(0, buf.indexOf("\n"))) as { ok?: boolean; error?: string };
+      if (r.ok) ok(); else fail(new Error(r.error ?? "hhd refused"));
+    });
+    s.on("error", fail);
+  });
+}
+
+export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger, "info" | "warn">, o: { fetch?: Fetch; wait?: (ms: number) => Promise<void>; sense?: (events: Array<Record<string, unknown>>) => Promise<void> } = {}): Channel {
+  const f = o.fetch ?? fetch, wait = o.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))), sense = o.sense ?? (async () => {});
   const tokens = new Tokens(f, own.tenant, own.clientId, own.auth, scopesFor(own));
   const watch = new Watch(f, tokens, own, own, name, seenFile);
   let open = false, running = false;
@@ -28,7 +61,14 @@ export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger
         while (running) {
           let pause = EVERY_MS;
           try {
-            for (const m of await watch.poll()) { onMessage(m); watch.taken(m.messageId); }
+            const got = await watch.poll();
+            for (const m of got.say) { onMessage(m); watch.taken(m.messageId); }
+            if (got.heard.length) {
+              const where = await watch.channelName();
+              // not taken until hhd has them: hhd down, they are offered again next round (the gate drops a repeat by its id)
+              try { await sense(got.heard.map((h) => senseOf(name, where, h))); for (const h of got.heard) watch.taken(h.id); }
+              catch (e) { log.warn("hhd did not take what was heard; again next round", { error: String(e).slice(0, 200) }); }
+            }
             if (!open) log.info("connected");
             open = true;
           } catch (e) {
@@ -49,4 +89,8 @@ export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger
   };
 }
 
-if (import.meta.main) await runBridge<Own>(process.argv[2] ?? "teams", (own, o) => teams(process.argv[2] ?? "teams", own, join(dirname(o.quotes), `${process.argv[2] ?? "teams"}.seen.json`), o.log));
+if (import.meta.main) {
+  const name = process.argv[2] ?? "teams";
+  // o.quotes is <stateDir>/channels/<name>.quotes.json: the seen file beside it, hhd's control socket at <stateDir>/hh.sock
+  await runBridge<Own>(name, (own, o) => teams(name, own, join(dirname(o.quotes), `${name}.seen.json`), o.log, { sense: senseTo(join(dirname(dirname(o.quotes)), "hh.sock")) }));
+}
