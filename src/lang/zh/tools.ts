@@ -44,7 +44,7 @@ export const voice = {
 };
 
 export const watch_video = {
-  description: "看一个视频（B站或 YouTube 链接）：信息、弹幕高能时刻、一张画面九宫格、前几分钟的台词，全在本机跑、不花钱。返回里的画面是图片路径，打开才看得见。听写越长越慢。",
+  description: "看一个视频（B站、YouTube、Vimeo 等视频网站的链接）：信息、弹幕高能时刻、一张画面九宫格、前几分钟的台词，全在本机跑、不花钱。返回里的画面是图片路径，打开才看得见。听写越长越慢。",
   params: {
     url: "视频链接",
     minutes: "听前几分钟（默认 3）",

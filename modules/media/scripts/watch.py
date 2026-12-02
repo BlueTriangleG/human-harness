@@ -2,7 +2,7 @@
 """看一个视频：信息、弹幕高能时刻、画面九宫格、前几分钟的台词。全在本机跑，不花钱。
 
 用法:
-  python3 scripts/watch.py <B站或YouTube链接>            # 默认听前 3 分钟
+  python3 scripts/watch.py <视频链接：B站、YouTube、Vimeo 等>            # 默认听前 3 分钟
   python3 scripts/watch.py <链接> --minutes 10           # 多听一会儿（越长越慢）
   python3 scripts/watch.py <链接> --no-audio             # 只看信息、弹幕和画面，最快
   python3 scripts/watch.py <链接> --lang auto            # 听写语言自动识别（默认 zh；也可以 en、ja 等）
@@ -32,7 +32,9 @@ say = words(__file__)
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128 Safari/537.36"
 OUT_ROOT = os.path.join(os.environ["HH_WORKSPACE"], "memory", "videos")  # shared with the B站 module: memory/videos/<id>/
-BIN = "/opt/homebrew/bin"
+def exe(name):
+    """On PATH first (Homebrew under the home folder on a standard account), else Homebrew's usual place."""
+    return shutil.which(name) or "/opt/homebrew/bin/" + name
 
 
 def fmt_t(sec):
@@ -41,7 +43,7 @@ def fmt_t(sec):
 
 
 def danmaku(url, tmp):
-    subprocess.run([BIN + "/yt-dlp", "-q", "--no-warnings", "--skip-download", "--write-subs", "--sub-langs", "danmaku",
+    subprocess.run([exe("yt-dlp"), "-q", "--no-warnings", "--skip-download", "--write-subs", "--sub-langs", "danmaku",
                     "-o", os.path.join(tmp, "d.%(ext)s"), url], capture_output=True, timeout=120)
     p = os.path.join(tmp, "d.danmaku.xml")
     if not os.path.exists(p):
@@ -69,8 +71,8 @@ def danmaku(url, tmp):
 
 
 def ytdlp_info(url):
-    r = subprocess.run([BIN + "/yt-dlp", "-J", "--no-warnings", url], capture_output=True, text=True, timeout=120)
-    if not r.stdout.strip():
+    r = subprocess.run([exe("yt-dlp"), "-J", "--no-warnings", url], capture_output=True, text=True, timeout=120)
+    if r.stdout.strip() in ("", "null"):   # yt-dlp -J prints null when the site refuses (a login, a private video)
         err = (r.stderr or "").strip().splitlines()
         raise RuntimeError(err[-1][:200] if err else say("ytdlpNoOutput"))
     d = json.loads(r.stdout)
@@ -84,7 +86,7 @@ def ytdlp_info(url):
 def download(url, secs, tmp):
     """只下载前 secs 秒的音频，用来听台词。"""
     out = os.path.join(tmp, "v.%(ext)s")
-    cmd = [BIN + "/yt-dlp", "-q", "--no-warnings", "-f", "worstaudio/worst",
+    cmd = [exe("yt-dlp"), "-q", "--no-warnings", "-f", "worstaudio/worst",
            "--download-sections", "*0-%d" % secs, "--force-keyframes-at-cuts", "-o", out, url]
     subprocess.run(cmd, capture_output=True, timeout=600)
     files = [f for f in os.listdir(tmp) if f.startswith("v.")]
@@ -92,7 +94,7 @@ def download(url, secs, tmp):
 
 
 def stream_url(url):
-    r = subprocess.run([BIN + "/yt-dlp", "-g", "--no-warnings", "-f", "worstvideo[height>=240]/worst[height>=240]/worst", url],
+    r = subprocess.run([exe("yt-dlp"), "-g", "--no-warnings", "-f", "worstvideo[height>=240]/worst[height>=240]/worst", url],
                        capture_output=True, text=True, timeout=120)
     return r.stdout.strip().splitlines()[0] if r.stdout.strip() else None
 
@@ -102,7 +104,7 @@ def contact_sheet(video, times, dest, tmp):
     shots = []
     for i, t in enumerate(times[:9]):
         p = os.path.join(tmp, "f%02d.jpg" % i)
-        subprocess.run([BIN + "/ffmpeg", "-y", "-loglevel", "error", "-headers", "Referer: https://www.bilibili.com\r\nUser-Agent: %s\r\n" % UA,
+        subprocess.run([exe("ffmpeg"), "-y", "-loglevel", "error", "-headers", "Referer: https://www.bilibili.com\r\nUser-Agent: %s\r\n" % UA,
                         "-ss", str(t), "-i", video, "-frames:v", "1",
                         "-vf", "scale=480:-2", p], capture_output=True, timeout=60)
         if os.path.exists(p):
@@ -114,7 +116,7 @@ def contact_sheet(video, times, dest, tmp):
     with open(lst, "w") as f:
         for p in shots:
             f.write("file '%s'\n" % p)
-    subprocess.run([BIN + "/ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst,
+    subprocess.run([exe("ffmpeg"), "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst,
                     "-vf", "tile=%dx%d:padding=4" % (cols, (len(shots) + cols - 1) // cols), "-frames:v", "1", dest],
                    capture_output=True, timeout=60)
     return dest if os.path.exists(dest) else None
@@ -136,12 +138,12 @@ def why(e):
 
 def transcribe(video, secs, tmp, lang="zh"):
     wav = os.path.join(tmp, "a.wav")
-    subprocess.run([BIN + "/ffmpeg", "-y", "-loglevel", "error", "-i", video, "-t", str(secs), "-ac", "1", "-ar", "16000", wav],
+    subprocess.run([exe("ffmpeg"), "-y", "-loglevel", "error", "-i", video, "-t", str(secs), "-ac", "1", "-ar", "16000", wav],
                    capture_output=True, timeout=120)
     if not os.path.exists(wav):
         return ""
     lang_args = [] if lang == "auto" else ["--language", lang]   # auto：让 whisper 自己听是什么语言
-    subprocess.run([BIN + "/whisper", wav, "--model", "base"] + lang_args + ["--output_format", "txt",
+    subprocess.run([exe("whisper"), wav, "--model", "base"] + lang_args + ["--output_format", "txt",
                     "--output_dir", tmp, "--fp16", "False", "--verbose", "False"],
                    capture_output=True, timeout=900, env=dict(os.environ, PYTHONWARNINGS="ignore"))
     p = os.path.join(tmp, "a.txt")
