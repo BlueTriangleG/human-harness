@@ -7,15 +7,20 @@
 // (team, channel: keep to that team or that channel; unset, every channel it is in);
 // auth is the login file hh channels link teams writes (the refresh token, 0600); <name>.seen.json beside it is what the
 // watch has handed on.
+import { readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
-import { dirname, join } from "node:path";
-import { badTarget, runBridge } from "../../src/channels/bridge.ts";
+import { dirname, extname, join } from "node:path";
+import { badTarget, runBridge, withAttachments } from "../../src/channels/bridge.ts";
 import type { Channel, Delivered, InboundMessage } from "../../src/channels/types.ts";
 import type { Logger } from "../../src/log.ts";
 import { G } from "../../src/lang/index.ts";
-import { GraphError, scopesFor, Tokens, Watch, type Allow, type Fetch, type Heard, type Where } from "./graph.ts";
+import { GraphError, scopesFor, Tokens, Watch, type Allow, type Fetch, type Heard, type Image, type Said, type Where } from "./graph.ts";
 
 export interface Own extends Allow, Where { clientId: string; auth: string; media?: string }
+
+/** What can go inside a message: images, by their file's ending */
+const IMAGE: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif" };
+const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif" };
 
 /** A round every ten seconds, and no faster than a second per channel watched (Graph throttles an app per organization) */
 const EVERY_MS = 10_000, PER_CHANNEL_MS = 1_000;
@@ -50,11 +55,26 @@ export function senseTo(socket: string): (events: Array<Record<string, unknown>>
   });
 }
 
-export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger, "info" | "warn">, o: { fetch?: Fetch; wait?: (ms: number) => Promise<void>; sense?: (events: Array<Record<string, unknown>>) => Promise<void> } = {}): Channel {
+export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger, "info" | "warn">, o: { fetch?: Fetch; wait?: (ms: number) => Promise<void>; sense?: (events: Array<Record<string, unknown>>) => Promise<void>; media?: string } = {}): Channel {
   const f = o.fetch ?? fetch, wait = o.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))), sense = o.sense ?? (async () => {});
   const tokens = new Tokens(f, own.tenant, own.clientId, own.auth, scopesFor(own));
   const watch = new Watch(f, tokens, own, own, name, seenFile);
   let open = false, running = false, watched = 0;
+  /** The images in a message saved to the media directory, their paths added to its text (as the other bridges hand attachments on) */
+  const fetched = async ({ images, ...m }: Said): Promise<InboundMessage> => {
+    if (!images?.length || !o.media) return m;
+    const files: string[] = [];
+    for (const [i, url] of images.entries()) {
+      try {
+        const got = await watch.image(url);
+        if (!got) continue;
+        const file = join(o.media, `${m.messageId.replace(/[^A-Za-z0-9_-]/g, "")}-${i}.${EXT[got.type] ?? "img"}`);
+        writeFileSync(file, got.data);
+        files.push(file);
+      } catch (e) { log.warn("image download failed", { error: String(e).slice(0, 200) }); }
+    }
+    return { ...m, text: withAttachments(m.text, files) };
+  };
   return {
     get connected(): boolean { return open; },
     get down(): string | undefined { return tokens.lapsed ? "signed out" : undefined; },
@@ -66,7 +86,7 @@ export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger
           try {
             const got = await watch.poll();
             if (watch.watching !== watched) log.info("watching", { channels: (watched = watch.watching) });
-            for (const m of got.say) { onMessage(m); watch.taken(m.messageId); }
+            for (const m of got.say) { onMessage(await fetched(m)); watch.taken(m.messageId); }
             if (got.heard.length) {
               // not taken until hhd has them: hhd down, they are offered again next round (the gate drops a repeat by its id)
               try { await sense(got.heard.map((h) => senseOf(name, h))); for (const h of got.heard) watch.taken(h.id); }
@@ -85,8 +105,13 @@ export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger
     },
     stop: async () => { running = false; },
     async send(m): Promise<Delivered> {
-      if (m.media) return { ok: false, out: "Teams: only text can be sent there for now" };
-      const id = await watch.post(m.target, m.text);
+      let image: Image | undefined;
+      if (m.media) {
+        const type = IMAGE[extname(m.media).toLowerCase()];
+        if (!type) return { ok: false, out: "Teams: only an image (png, jpg, gif) can go inside a message there, not other files" };
+        try { image = { data: readFileSync(m.media), type }; } catch { return { ok: false, out: `Teams: cannot read ${m.media}` }; }
+      }
+      const id = await watch.post(m.target, m.text, image);
       return id === null ? badTarget(m.target) : { ok: true, out: JSON.stringify({ messageId: id }) };
     },
   };
@@ -95,5 +120,5 @@ export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger
 if (import.meta.main) {
   const name = process.argv[2] ?? "teams";
   // o.quotes is <stateDir>/channels/<name>.quotes.json: the seen file beside it, hhd's control socket at <stateDir>/hh.sock
-  await runBridge<Own>(name, (own, o) => teams(name, own, join(dirname(o.quotes), `${name}.seen.json`), o.log, { sense: senseTo(join(dirname(dirname(o.quotes)), "hh.sock")) }));
+  await runBridge<Own>(name, (own, o) => teams(name, own, join(dirname(o.quotes), `${name}.seen.json`), o.log, { sense: senseTo(join(dirname(dirname(o.quotes)), "hh.sock")), media: o.media }));
 }

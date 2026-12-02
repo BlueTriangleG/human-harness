@@ -184,8 +184,20 @@ export function htmlOf(md: string): string {
   // a line break between two lines of text; none next to a block (a list, code, a quote), which breaks lines itself
   return out.map((x, i) => (i && !x.block && !out[i - 1]!.block ? "<br>" : "") + x.html).join("");
 }
-/** A message's body to post: its Markdown as Teams HTML */
-export const bodyOf = (text: string): { body: { contentType: "html"; content: string } } => ({ body: { contentType: "html", content: htmlOf(text) } });
+/** An image to post: its bytes and type (image/png, image/jpeg, image/gif) */
+export interface Image { data: Buffer; type: string }
+/** A message's body to post: its Markdown as Teams HTML, and an image inside the message after it (Graph's hosted content) */
+export const bodyOf = (text: string, image?: Image): Record<string, unknown> => {
+  if (!image) return { body: { contentType: "html", content: htmlOf(text) } };
+  const html = htmlOf(text);
+  return {
+    body: { contentType: "html", content: `${html}${html ? "<br>" : ""}<img src="../hostedContents/1/$value">` },
+    hostedContents: [{ "@microsoft.graph.temporaryId": "1", contentBytes: image.data.toString("base64"), contentType: image.type }],
+  };
+};
+/** The images inside a message (pasted or sent in Teams): their Graph addresses; pictures linked from elsewhere are not fetched */
+export const imagesOf = (html: string): string[] =>
+  [...html.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g)].map((x) => x[1]!.replace(/&amp;/g, "&")).filter((u) => u.startsWith(`${GRAPH}/`));
 
 export interface Allow { allowFrom: readonly string[]; groupAllowFrom: readonly string[] }
 /** A channel message no one put to the role (no @mention, not in its thread): the gate decides on it, as on what the senses bring.
@@ -202,7 +214,9 @@ const msgs = (p: { team: string; channel: string }): string => `/teams/${encodeU
 export const threadOf = (p: { team: string; channel: string }, root: string): string => `thread:${p.team}/${p.channel}/${root}`;
 /** How old a message heard in passing may be and still be news: older ones are history (a restart, the channel switched) */
 const HEARD_MS = 15 * 60_000;
-type Said = InboundMessage & { messageId: string };
+/** A message for the role; images: the Graph addresses of the images in it, for the bridge to fetch */
+export type Said = InboundMessage & { messageId: string; images?: string[] };
+const withImages = (html: string): { images?: string[] } => { const i = imagesOf(html); return i.length ? { images: i } : {}; };
 
 /** What a watch keeps between runs (its state file): when it first ran, the ids already handed on, the threads it is in */
 interface Seen { from: string; seen: string[]; threads: string[] }
@@ -236,6 +250,12 @@ export class Watch {
   }
   private save(): void { writeFileSync(this.stateFile, JSON.stringify(this.state), { mode: 0o600 }); }
   private async call(path: string, body?: unknown): Promise<Record<string, any>> { return graph(this.f, await this.tokens.get(), path, body); }
+
+  /** An image in a message, by its Graph address (imagesOf), with the role's login; null when Graph will not give it */
+  async image(url: string): Promise<Image | null> {
+    const r = await this.f(url, { headers: { authorization: `Bearer ${await this.tokens.get()}` } });
+    return r.ok ? { data: Buffer.from(await r.arrayBuffer()), type: r.headers.get("content-type") ?? "image/png" } : null;
+  }
 
   /** The role's own user id (asked once) */
   async self(): Promise<string> { return (this.me ??= String((await this.call("/me?$select=id")).id)); }
@@ -310,7 +330,7 @@ export class Watch {
           continue;
         }
         out.push({ at, m: {
-          channel: this.name, text: textOf(m.body?.content ?? "", mine(m)), senderId: sender, messageId: m.id!, isGroup: true,
+          channel: this.name, text: textOf(m.body?.content ?? "", mine(m)), senderId: sender, messageId: m.id!, isGroup: true, ...withImages(m.body?.content ?? ""),
           conversationId: target, ...(m !== root && rootText ? { replyToBody: rootText.slice(0, 500) } : {}),
         } });
       }
@@ -330,7 +350,7 @@ export class Watch {
         const sender = await this.upn(user.id!);
         this.chats.set(sender, c.id);
         if (!this.allow.allowFrom.some((a) => (a === "*" ? user.tenantId === this.where.tenant : a.toLowerCase() === sender || a === user.id))) { this.taken(m.id); continue; }
-        out.push({ at, m: { channel: this.name, text: textOf(m.body?.content ?? ""), senderId: sender, messageId: m.id, isGroup: false } });
+        out.push({ at, m: { channel: this.name, text: textOf(m.body?.content ?? ""), senderId: sender, messageId: m.id, isGroup: false, ...withImages(m.body?.content ?? "") } });
       }
       this.lastRead.set(c.id, last.id);
     }
@@ -342,18 +362,18 @@ export class Watch {
    * gives the chat there is, or starts one). Anything else, or a channel name that is not one of its channels or is
    * more than one: null
    */
-  async post(target: string, text: string): Promise<string | null> {
+  async post(target: string, text: string, image?: Image): Promise<string | null> {
     const t = target.trim();
     if (/^[^@\s'"/:]+@[^@\s'"/:]+\.[^@\s'"/:]+$/.test(t)) {   // a sign-in name; never a thread (a channel id has an @ too)
       const who = t.toLowerCase(), me = await this.self();
       const member = (u: string) => ({ "@odata.type": "#microsoft.graph.aadUserConversationMember", roles: ["owner"], "user@odata.bind": `${GRAPH}/users('${u}')` });
       const chat = this.chats.get(who) ?? String((await this.call("/chats", { chatType: "oneOnOne", members: [member(me), member(who)] })).id);
       this.chats.set(who, chat);
-      return String((await this.call(`/chats/${encodeURIComponent(chat)}/messages`, bodyOf(text))).id);
+      return String((await this.call(`/chats/${encodeURIComponent(chat)}/messages`, bodyOf(text, image))).id);
     }
     const th = /^thread:([^/]+)\/([^/]+)\/(.+)$/.exec(t);
     if (th) {
-      const r = await this.call(`${msgs({ team: th[1]!, channel: th[2]! })}/${encodeURIComponent(th[3]!)}/replies`, bodyOf(text));
+      const r = await this.call(`${msgs({ team: th[1]!, channel: th[2]! })}/${encodeURIComponent(th[3]!)}/replies`, bodyOf(text, image));
       this.join(`${th[2]}/${th[3]}`);
       return String(r.id);
     }
@@ -361,7 +381,7 @@ export class Watch {
     const want = /^channel:(.+)$/.exec(t)?.[1]?.trim().toLowerCase();
     const hits = want ? (await this.places()).filter((p) => [p.channel.toLowerCase(), p.name.toLowerCase(), p.name.toLowerCase().replace(/ \(.*\)$/, "")].includes(want)) : [];
     if (hits.length !== 1) return null;
-    const r = await this.call(msgs(hits[0]!), bodyOf(text));
+    const r = await this.call(msgs(hits[0]!), bodyOf(text, image));
     this.join(`${hits[0]!.channel}/${r.id}`);
     return String(r.id);
   }

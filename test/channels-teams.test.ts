@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { htmlOf, placeOf, signIn, textOf, Tokens, Watch, type Fetch, type GChat, type GMessage } from "../bridge/teams/graph.ts";
 import { senseOf, teams } from "../bridge/teams/main.ts";
 import { addChannel, bridgeFile, BRIDGE_APPS, channelCheck, linkTeams } from "../src/channels/setup.ts";
-import { fromPack, G } from "../src/lang/index.ts";
+import { fromPack, G, T } from "../src/lang/index.ts";
 import { testConfig } from "./helpers.ts";
 import { tmpDir } from "./tmp.ts";
 
@@ -25,6 +25,7 @@ function fake(o: { roots?: (channel: string) => GMessage[]; token?: () => Record
     const url = String(input), method = init?.method ?? "GET", body = init?.body === undefined ? "" : String(init.body);
     calls.push({ url, method, body });
     const path = url.replace("https://graph.microsoft.com/v1.0", "");
+    if (path.endsWith("/$value")) return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } });
     if (url.endsWith("/oauth2/v2.0/token")) return json(o.token ? o.token() : { access_token: "at", refresh_token: "rt2", expires_in: 3600 });
     if (url.endsWith("/oauth2/v2.0/devicecode")) return json({ device_code: "dc", user_code: "ABCD-EFGH", verification_uri: "https://microsoft.com/devicelogin", interval: 1, expires_in: 900 });
     if (path.startsWith("/me/chats?")) return json({ value: o.chats ? o.chats() : [] });
@@ -203,7 +204,42 @@ test("posting: a reply goes to its thread and a new post to the channel named, e
   assert.equal((await ch.send({ channel: "teams", target: "thread:r1", text: "hello" })).ok, false, "a thread without its channel");
   assert.doesNotMatch(calls.find((c) => c.url.endsWith("/token"))!.body, /Chat\.ReadWrite/, "with no private chats it never asks for them");
   assert.equal((await ch.send({ channel: "teams", target: "alice", text: "hi" })).ok, false);
-  assert.equal((await ch.send({ channel: "teams", target: `${T1}r1`, text: "x", media: "/tmp/a.png" })).ok, false);
+});
+
+test("images: one sent goes inside the message (hosted content) with its text; a file that is not an image is refused; one someone sends is saved and its path is in the text", async () => {
+  const { dir, login, seen } = setup();
+  writeFileSync(seen, JSON.stringify({ from: "2026-12-01T00:00:00Z", seen: [], threads: [] }));
+  const pic = join(dir, "sheet.JPG");
+  writeFileSync(pic, Buffer.from([255, 216, 255]));
+  const src = `https://graph.microsoft.com/v1.0/chats/c-alice/messages/a1/hostedContents/aWQ9/$value`;
+  const inChat = [msg("a1", ALICE, `<p>look</p><p><img src="${src}" alt="image"><img src="https://example.com/x.png"></p>`, "2026-12-02T01:00:00Z", { from: { user: { id: ALICE, tenantId: "tenant-1" } } })];
+  const { f, calls } = fake({ chats: () => [{ id: "c-alice", chatType: "oneOnOne", lastMessagePreview: inChat[0]! }], chat: () => inChat });
+  const media = join(dir, "media");
+  mkdirSync(media);
+  const said: Array<{ text: string }> = [];
+  let roundDone = () => {};
+  const done = new Promise<void>((r) => { roundDone = r; });
+  const ch = teams("teams", { ...where, clientId: "app", auth: login, allowFrom: ["*"], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} },
+    { fetch: f, media, wait: () => { roundDone(); return new Promise<void>(() => {}); } });
+
+  assert.equal((await ch.send({ channel: "teams", target: `${T1}r1`, text: "the **stills**", media: pic })).ok, true);
+  assert.deepEqual(JSON.parse(calls.filter((c) => c.method === "POST").at(-1)!.body), {
+    body: { contentType: "html", content: `the <b>stills</b><br><img src="../hostedContents/1/$value">` },
+    hostedContents: [{ "@microsoft.graph.temporaryId": "1", contentBytes: Buffer.from([255, 216, 255]).toString("base64"), contentType: "image/jpeg" }],
+  });
+  const n = calls.length;
+  const pdf = await ch.send({ channel: "teams", target: `${T1}r1`, text: "x", media: join(dir, "a.pdf") });
+  assert.equal(pdf.ok, false);
+  assert.match(pdf.out, /png, jpg, gif/);
+  assert.equal(calls.length, n, "nothing posted");
+
+  await ch.start((m) => said.push(m));
+  await done;
+  await ch.stop();
+  const file = join(media, "a1-0.png");
+  assert.deepEqual([...readFileSync(file)], [137, 80, 78, 71], "the image saved, by Graph's own address with the role's login");
+  assert.equal(said[0]!.text, `look\n${T.deliver.attachmentLine(file)}`, "only Graph's own images are fetched");
+  assert.ok(!calls.some((c) => c.url.startsWith("https://example.com")));
 });
 
 test("private chats, with allowFrom: every new message from people allowed (\"*\": the role's own organization), once; answered in that chat", async () => {
