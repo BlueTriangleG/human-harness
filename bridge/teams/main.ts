@@ -1,4 +1,4 @@
-// The Teams bridge: one process that watches one Teams channel as the role's own Microsoft 365 account (bridge/teams/graph.ts)
+// The Teams bridge: one process that watches one Teams channel, and the private chats when allowFrom is set, as the role's own Microsoft 365 account (bridge/teams/graph.ts)
 // and serves it to hhd and hh send through src/channels/bridge.ts. No dependencies of its own: Graph over fetch.
 //   HH_CONFIG=<the role's config> node bridge/teams/main.ts [channel name, default teams]
 // Its own file <stateDir>/channels/<name>.json (0600): { tenant, clientId, team, channel, auth, allowFrom, groupAllowFrom };

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { placeOf, signIn, textOf, Tokens, Watch, type Fetch, type GMessage } from "../bridge/teams/graph.ts";
+import { placeOf, signIn, textOf, Tokens, Watch, type Fetch, type GChat, type GMessage } from "../bridge/teams/graph.ts";
 import { teams } from "../bridge/teams/main.ts";
 import { addChannel, bridgeFile, BRIDGE_APPS, channelCheck, linkTeams } from "../src/channels/setup.ts";
 import { fromPack } from "../src/lang/index.ts";
@@ -17,7 +17,7 @@ const ME = "frank-id", ALICE = "alice-id", BOB = "bob-id";
 const UPN: Record<string, string> = { [ME]: "frank@example.com", [ALICE]: "Alice@Example.com", [BOB]: "bob@example.com" };
 
 /** A fake Graph and login: answers by path, records every call */
-function fake(o: { roots?: () => GMessage[]; token?: () => Record<string, unknown> } = {}) {
+function fake(o: { roots?: () => GMessage[]; token?: () => Record<string, unknown>; chats?: () => GChat[]; chat?: (id: string) => GMessage[] } = {}) {
   const calls: Array<{ url: string; method: string; body: string }> = [];
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
   const f: Fetch = async (input, init) => {
@@ -26,6 +26,9 @@ function fake(o: { roots?: () => GMessage[]; token?: () => Record<string, unknow
     const path = url.replace("https://graph.microsoft.com/v1.0", "");
     if (url.endsWith("/oauth2/v2.0/token")) return json(o.token ? o.token() : { access_token: "at", refresh_token: "rt2", expires_in: 3600 });
     if (url.endsWith("/oauth2/v2.0/devicecode")) return json({ device_code: "dc", user_code: "ABCD-EFGH", verification_uri: "https://microsoft.com/devicelogin", interval: 1, expires_in: 900 });
+    if (path.startsWith("/me/chats?")) return json({ value: o.chats ? o.chats() : [] });
+    const chat = /^\/chats\/([^/]+)\/messages\?/.exec(path);
+    if (chat) return json({ value: o.chat ? o.chat(decodeURIComponent(chat[1]!)) : [] });
     if (path.startsWith("/me")) return json({ id: ME, userPrincipalName: UPN[ME] });
     const user = /^\/users\/([^?]+)/.exec(path);
     if (user) return json({ userPrincipalName: UPN[decodeURIComponent(user[1]!)] });
@@ -109,8 +112,47 @@ test("posting: a reply goes to its thread and a new post to the channel, escaped
   assert.match(post.url, /\/teams\/team-1\/channels\/19%3Aabc123%40thread\.tacv2\/messages\/r1\/replies$/);
   assert.deepEqual(JSON.parse(post.body), { body: { contentType: "html", content: "a &lt; b<br>ok" } });
   assert.equal((await ch.send({ channel: "teams", target: "channel", text: "hello" })).ok, true);
-  assert.equal((await ch.send({ channel: "teams", target: "alice@example.com", text: "hi" })).ok, false);
+  assert.equal((await ch.send({ channel: "teams", target: "alice", text: "hi" })).ok, false);
   assert.equal((await ch.send({ channel: "teams", target: "thread:r1", text: "x", media: "/tmp/a.png" })).ok, false);
+});
+
+test("private chats, with allowFrom: every new message from people allowed (\"*\": the role's own organization), once; answered in that chat", async () => {
+  const { login, seen } = setup();
+  const OUT = "mallory-id";
+  const dm = (id: string, from: string, text: string, at: string, tenant = "tenant-1") => msg(id, from, text, at, { from: { user: { id: from, tenantId: tenant } } });
+  let chats: GChat[] = [{ id: "c-old", chatType: "oneOnOne", lastMessagePreview: dm("o1", ALICE, "before", "2026-12-01T23:00:00Z") }];
+  const inChat: Record<string, GMessage[]> = {
+    "c-alice": [dm("a2", ALICE, "<p>and one more</p>", "2026-12-02T01:01:00Z"), dm("a1", ALICE, "hi Frank", "2026-12-02T01:00:00Z"), dm("a0", ME, "earlier reply", "2026-12-02T01:00:30Z")],
+    "c-out": [dm("x1", OUT, "let me in", "2026-12-02T01:02:00Z", "other-tenant")],
+    "c-group": [dm("g1", BOB, "group chat", "2026-12-02T01:03:00Z")],
+  };
+  const { f, calls } = fake({ chats: () => chats, chat: (id) => inChat[id] ?? [] });
+  const w = new Watch(f, new Tokens(f, "tenant-1", "app", login), place, { allowFrom: ["*"], groupAllowFrom: ["*"] }, "teams", seen, () => START);
+  assert.deepEqual(await w.poll(), [], "a chat whose last message came before the watch is not read");
+  assert.ok(!calls.some((c) => c.url.includes("/chats/c-old/")));
+
+  chats = [
+    { id: "c-alice", chatType: "oneOnOne", lastMessagePreview: inChat["c-alice"]![0]! },
+    { id: "c-out", chatType: "oneOnOne", lastMessagePreview: inChat["c-out"]![0]! },
+    { id: "c-group", chatType: "group", lastMessagePreview: inChat["c-group"]![0]! },
+  ];
+  const got = await w.poll();
+  assert.deepEqual(got.map((m) => m.messageId), ["a1", "a2"], "its own message is not handed on; someone from another organization is not heard; group chats are not read");
+  assert.deepEqual(got[1], { channel: "teams", text: "and one more", senderId: "alice@example.com", messageId: "a2", isGroup: false });
+  for (const m of got) w.taken(m.messageId);
+  const reads = calls.length;
+  assert.deepEqual(await w.poll(), [], "handed on once");
+  assert.ok(!calls.slice(reads).some((c) => c.url.includes("/chats/c-alice/")), "a chat with no new last message is not read again");
+
+  // answering: in the chat the person wrote from; to someone not heard from yet, Graph gives (or starts) the chat first
+  const ch = teams("teams", { ...place, clientId: "app", auth: login, allowFrom: ["*"], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} }, { fetch: f });
+  assert.equal((await ch.send({ channel: "teams", target: "Bob@Example.com", text: "hello" })).ok, true);
+  const made = calls.find((c) => c.method === "POST" && c.url.endsWith("/chats"))!;
+  assert.deepEqual(JSON.parse(made.body).members.map((m: Record<string, string>) => m["user@odata.bind"]), ["https://graph.microsoft.com/v1.0/users('frank-id')", "https://graph.microsoft.com/v1.0/users('bob@example.com')"]);
+  assert.match(calls.at(-1)!.url, /\/chats\/posted-\d+\/messages$/);
+  const n = calls.length;
+  await w.post("alice@example.com", "hi");
+  assert.deepEqual(calls.slice(n).map((c) => c.url.replace("https://graph.microsoft.com/v1.0", "")), ["/chats/c-alice/messages"], "a chat it has read is answered without asking for it");
 });
 
 test("a refresh Microsoft refuses for good is a lapsed sign-in, and the bridge says it is down; for now, it is not", async () => {

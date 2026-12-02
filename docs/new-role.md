@@ -153,11 +153,13 @@ is there already. There is no QR code. An existing login directory put at that p
 **Teams.** The role needs a Microsoft 365 account of its own (a user with a Teams licence; never the owner's: a post
 would read as the owner's own) that is a member of the team, and an Entra app in that tenant: single tenant, "Allow
 public client flows" on, no redirect URI or secret, with the delegated permissions `ChannelMessage.Send`,
-`ChannelMessage.Read.All` (admin consent), `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `User.ReadBasic.All` and
-`offline_access`. `channels link teams` prints a link and a code: sign in there as the role's account (its multi-factor
+`ChannelMessage.Read.All` (admin consent), `Chat.ReadWrite`, `Team.ReadBasic.All`, `Channel.ReadBasic.All`,
+`User.ReadBasic.All` and `offline_access`. `channels link teams` prints a link and a code: sign in there as the role's account (its multi-factor
 step is a person's), and it keeps the refresh token in `<state>/channels/teams.auth` (0600). The bridge polls the channel
 every ten seconds, hears a post that @mentions the role and replies in threads it is in, from the people on
-`--group-allow`, and answers in the thread. Private chats are not watched yet.
+`--group-allow`, and answers in the thread. With `--allow` (sign-in names, or `'*'` for anyone in the role's own
+organization) it also reads its private (1:1) chats and answers there; group chats are not read. A login made before
+`Chat.ReadWrite` was asked for is refused at its next refresh: link again.
 
 `hh setup`, `hh new`, `hh remove`, `hh modules install` and `hh channels add | link | remove` are the operator's
 commands. Run from the role's own session (its shells carry `CLAUDECODE=1`) they are refused with one line asking for

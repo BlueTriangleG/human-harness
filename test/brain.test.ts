@@ -466,6 +466,14 @@ test("重启后：上次没处理的待办马上送达，送到才标记完成",
   assert.match(second.driver.latest("main").sent.at(-1)!.text, /睡着时发的/);
 });
 
+test("a Teams message is answered where it came from: a channel post in its thread, a private message to the person", () => {
+  const t = makeBrain(OLD_SENSES);
+  t.brain.fromChannel({ channel: "teams", text: "what is on today?", senderId: "alice@example.com", messageId: "r1", isGroup: true, conversationId: "thread:r1" });
+  t.brain.fromChannel({ channel: "teams", text: "hi", senderId: "alice@example.com", messageId: "a1" });
+  const to = t.brain.central.since(0).filter((e) => e.kind === "input" && e.meta?.channel === "teams").map((e) => (e.meta?.replyTo as { target?: string } | null)?.target);
+  assert.deepEqual(to, ["thread:r1", "alice@example.com"]);
+});
+
 test("渠道消息：认出是谁、算好怎么回（QQ 带 reply_to）; a message from a channel that is not a chat keeps its channel name and has no reply target", () => {
   const t = makeBrain(OLD_SENSES);
   t.brain.fromChannel({ channel: "qqbot", text: "在吗", senderId: "openid0000000000000000000000ada", messageId: "m1" });

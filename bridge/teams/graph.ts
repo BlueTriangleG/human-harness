@@ -2,13 +2,14 @@
 // sign-in, no secret, no public endpoint): the sign-in, the tokens, and one channel watched by polling. No SDK: fetch only,
 // injected, so it is tested without the network. The channel's own file names the place (tenant, team, channel) and the
 // Entra app (clientId, a public client: "Allow public client flows" on, no redirect URI); the login file holds the refresh
-// token (0600). HH's Teams targets: "thread:<root message id>" (a reply in that thread) and "channel" (a new post).
+// token (0600). HH's Teams targets: "thread:<root message id>" (a reply in that thread), "channel" (a new post), and a
+// sign-in name (name@company: a private chat with that person).
 import { readFileSync, writeFileSync } from "node:fs";
 import type { InboundMessage } from "../../src/channels/types.ts";
 
 export type Fetch = typeof fetch;
-/** What the role's account may do: post and read channel messages, see the team, the channel and people's names */
-export const SCOPES = "ChannelMessage.Send ChannelMessage.Read.All Team.ReadBasic.All Channel.ReadBasic.All User.ReadBasic.All offline_access";
+/** What the role's account may do: post and read channel messages, its own chats, see the team, the channel and people's names */
+export const SCOPES = "ChannelMessage.Send ChannelMessage.Read.All Chat.ReadWrite Team.ReadBasic.All Channel.ReadBasic.All User.ReadBasic.All offline_access";
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const login = (tenant: string, path: string): string => `https://login.microsoftonline.com/${encodeURIComponent(tenant)}/oauth2/v2.0/${path}`;
 
@@ -109,11 +110,15 @@ export async function graph(f: Fetch, token: string | undefined, path: string, b
 /** A channel message as Graph gives it, the parts read here */
 export interface GMessage {
   id?: string; replyToId?: string | null; messageType?: string; deletedDateTime?: string | null; createdDateTime?: string;
-  from?: { user?: { id?: string; displayName?: string } | null } | null;
+  from?: { user?: { id?: string; displayName?: string; tenantId?: string } | null } | null;
   body?: { content?: string };
   mentions?: Array<{ id?: number; mentioned?: { user?: { id?: string } | null } | null }>;
   replies?: GMessage[];
 }
+/** A person's message: not a system event, not deleted */
+const real = (m: GMessage): m is GMessage & { id: string } => !!m.id && m.messageType === "message" && !m.deletedDateTime && !!m.from?.user?.id;
+/** A chat as Graph lists it, the parts read here */
+export interface GChat { id?: string; chatType?: string; lastMessagePreview?: GMessage | null }
 
 /** Plain text from a message's HTML; the role's own @mentions (their <at id> numbers in mine) taken out */
 export function textOf(html: string, mine: readonly number[] = []): string {
@@ -136,10 +141,15 @@ interface Seen { from: string; seen: string[]; threads: string[] }
  * each message that arrived since the watch first ran and was not handed on before, is not the role's own, and is either
  * an @mention of the role or a reply in a thread the role is in (it posted there, or was @mentioned there). Who may be
  * heard: groupAllowFrom (sign-in names, or "*"): a channel is a group. senderId is the sender's sign-in name (lower case).
+ * With allowFrom set, the role's private (1:1) chats too: every message in them, from those on allowFrom ("*": anyone
+ * in the role's own organization, not people from other organizations).
  */
 export class Watch {
   private me?: string;
   private readonly names = new Map<string, string>();
+  /** A person's sign-in name → the private chat with them; a chat → its last message read */
+  private readonly chats = new Map<string, string>();
+  private readonly lastRead = new Map<string, string>();
   private readonly state: Seen;
   private readonly f: Fetch; private readonly tokens: Pick<Tokens, "get">; private readonly place: Place; private readonly allow: Allow;
   private readonly name: string; private readonly stateFile: string;
@@ -183,7 +193,6 @@ export class Watch {
     const roots = ((await this.call(`${this.messages}?$top=25&$expand=replies`)).value ?? []) as GMessage[];
     const out: Array<{ at: number; m: InboundMessage & { messageId: string } }> = [];
     const mine = (m: GMessage): number[] => (m.mentions ?? []).filter((x) => x.mentioned?.user?.id === me).map((x) => x.id ?? -1);
-    const real = (m: GMessage): m is GMessage & { id: string } => !!m.id && m.messageType === "message" && !m.deletedDateTime && !!m.from?.user?.id;
     for (const root of roots.filter(real)) {
       const thread = [root, ...(root.replies ?? []).filter(real)];
       if (thread.some((m) => m.from?.user?.id === me || mine(m).length)) this.join(root.id);
@@ -200,12 +209,42 @@ export class Watch {
         } });
       }
     }
+    if (this.allow.allowFrom.length) await this.privately(me, out);
     return out.sort((a, b) => a.at - b.at).map((x) => x.m);
   }
 
-  /** Post: target "thread:<root id>" replies there, "channel" starts a new thread; the role is in that thread from then on */
+  /** The private chats with a new last message (the newest 20 chats): their messages to hand on, into out */
+  private async privately(me: string, out: Array<{ at: number; m: InboundMessage & { messageId: string } }>): Promise<void> {
+    const chats = ((await this.call("/me/chats?$expand=lastMessagePreview&$orderby=lastMessagePreview/createdDateTime%20desc&$top=20")).value ?? []) as GChat[];
+    for (const c of chats) {
+      const last = c.lastMessagePreview;
+      if (c.chatType !== "oneOnOne" || !c.id || !last?.id || this.lastRead.get(c.id) === last.id || !(Date.parse(last.createdDateTime ?? "") > Date.parse(this.state.from))) continue;
+      const msgs = ((await this.call(`/chats/${encodeURIComponent(c.id)}/messages?$top=20`)).value ?? []) as GMessage[];
+      for (const m of msgs.filter(real)) {
+        const at = Date.parse(m.createdDateTime ?? "") || 0, user = m.from!.user!;
+        if (at <= Date.parse(this.state.from) || this.state.seen.includes(m.id) || user.id === me) continue;
+        const sender = await this.upn(user.id!);
+        this.chats.set(sender, c.id);
+        if (!this.allow.allowFrom.some((a) => (a === "*" ? user.tenantId === this.place.tenant : a.toLowerCase() === sender || a === user.id))) { this.taken(m.id); continue; }
+        out.push({ at, m: { channel: this.name, text: textOf(m.body?.content ?? ""), senderId: sender, messageId: m.id, isGroup: false } });
+      }
+      this.lastRead.set(c.id, last.id);
+    }
+  }
+
+  /**
+   * Post: target "thread:<root id>" replies there, "channel" starts a new thread (the role is in that thread from then on),
+   * a sign-in name writes in the private chat with that person (Graph gives the chat there is, or starts one)
+   */
   async post(target: string, text: string): Promise<string | null> {
     const t = target.trim();
+    if (/^[^@\s'"]+@[^@\s'"]+$/.test(t)) {
+      const who = t.toLowerCase(), me = await this.self();
+      const member = (u: string) => ({ "@odata.type": "#microsoft.graph.aadUserConversationMember", roles: ["owner"], "user@odata.bind": `${GRAPH}/users('${u}')` });
+      const chat = this.chats.get(who) ?? String((await this.call("/chats", { chatType: "oneOnOne", members: [member(me), member(who)] })).id);
+      this.chats.set(who, chat);
+      return String((await this.call(`/chats/${encodeURIComponent(chat)}/messages`, bodyOf(text))).id);
+    }
     const root = /^thread:(.+)$/.exec(t)?.[1];
     if (!root && t !== "channel") return null;
     const r = await this.call(root ? `${this.messages}/${encodeURIComponent(root)}/replies` : this.messages, bodyOf(text));
