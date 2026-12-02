@@ -14,7 +14,7 @@ node src/cli.ts new <id> --owner <它怎么称呼主人> [--dir <路径>] [--me 
 
 角色默认说英文，`--lang` 可以换成别的语言包（现在另一个是 `zh`）：它的提示、工具、手册和起步的人格文件都用这个语言，配置里无论如何都会写上 `lang`。英文角色还会碰到哪些中文，列在 README 的「Status」里。配置会：
 
-- 打开所有自带模块（内核自己的本来就开着）；`./setup` 接着把要先登录、或者要先装别的程序的那几个关掉（新的 Mac 上是 `backup`、`bilibili`、`desk`、`media`、`phone`、`qq`、`whatsapp`），`hh modules doctor` 会说每个怎么打开；
+- 打开所有自带模块（内核自己的本来就开着）；`./setup` 接着把要先登录、或者要先装别的程序的那几个关掉（新的 Mac 上是 `backup`、`bilibili`、`desk`、`mac-screen`、`media`、`phone`、`qq`、`whatsapp`），`hh modules doctor` 会说每个怎么打开；
 - 以 `config/new-role.json` 盖在框架默认值上：没有专注时段、不定时放空（要开就设 `schedule.focusSlots` 和 `schedule.wanderEveryMinutes`），笔记本开着，闸门的每日总结开着，再加上这个语言需要的设置；
 - 把 `tools.python` 指到角色自己的 Python 环境 `<目录>/state/venv`（第 2 步建）；
 - 保持 `tools.sendDryRun: true`：角色有渠道之前，什么都不往外发；

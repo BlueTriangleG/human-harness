@@ -25,6 +25,7 @@ A role made with `hh new` starts with every built-in module on, so a new role ca
 | `learning` | The notebook, the shelf of manuals, and the association that brings a page up |
 | `browser` | The role's own Chrome |
 | `computer` | The Mac's screen, mouse and keyboard (through OpenClaw.app for now) |
+| `mac-screen` | The Mac's own apps through Peekaboo (open source), without OpenClaw |
 | `goals` | The role's own goals at four levels |
 | `helpers` | Claude Code helper sessions the role starts, talks to and hears back from |
 | `load-guard` | Machine load: a look, a gate before heavy work, shedding load before memory runs out |

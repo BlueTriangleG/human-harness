@@ -1,0 +1,1 @@
+Mac 屏幕（`peekaboo`）：用 `peekaboo` 命令看、操作 Mac 自己的 app：`peekaboo see --app X` 列出 app 的按钮和输入框（带编号），再用 click、type、press、menu、window 这些命令。这台 Mac 是主人的，他可能正在用：只在有人要你用 Mac 上的 app 时才动，能在后台做就在后台做。手册是 电脑/mac-screen。
