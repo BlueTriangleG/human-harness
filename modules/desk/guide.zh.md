@@ -1,0 +1,1 @@
+桌面（`desk`）：Docker 里一台你自己的 Linux 桌面（Xfce、Firefox），给要真桌面、要在浏览器里点来点去的活用，不碰 Mac 自己的屏幕。`desk shot` 看（打开它打出的路径），`desk click X Y`、`desk type`、`desk paste`（中文、长文）、`desk key` 做，做完一步再看一眼。用完 `desk down`；手册是 电脑/desk。

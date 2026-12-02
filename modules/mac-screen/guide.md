@@ -1,0 +1,1 @@
+Mac screen (`peekaboo`): the Mac's own apps, seen and worked with the `peekaboo` command: `peekaboo see --app X` for an app's buttons and fields with ids, then click, type, press, menu and window commands. The Mac is your owner's and may be in use: only when asked for something that needs a Mac app, and in the background where you can. The manual is Computer/mac-screen.

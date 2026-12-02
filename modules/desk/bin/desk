@@ -1,0 +1,3 @@
+#!/bin/sh
+# desk: the role's own desktop (scripts/desk.py, with the module's environment)
+exec "$HH_BIN" modules run desk desk.py "$@"
