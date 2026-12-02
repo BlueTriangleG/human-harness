@@ -112,6 +112,7 @@ test("posting: a reply goes to its thread and a new post to the channel, escaped
   assert.match(post.url, /\/teams\/team-1\/channels\/19%3Aabc123%40thread\.tacv2\/messages\/r1\/replies$/);
   assert.deepEqual(JSON.parse(post.body), { body: { contentType: "html", content: "a &lt; b<br>ok" } });
   assert.equal((await ch.send({ channel: "teams", target: "channel", text: "hello" })).ok, true);
+  assert.doesNotMatch(calls.find((c) => c.url.endsWith("/token"))!.body, /Chat\.ReadWrite/, "with no private chats it never asks for them");
   assert.equal((await ch.send({ channel: "teams", target: "alice", text: "hi" })).ok, false);
   assert.equal((await ch.send({ channel: "teams", target: "thread:r1", text: "x", media: "/tmp/a.png" })).ok, false);
 });
@@ -147,6 +148,7 @@ test("private chats, with allowFrom: every new message from people allowed (\"*\
   // answering: in the chat the person wrote from; to someone not heard from yet, Graph gives (or starts) the chat first
   const ch = teams("teams", { ...place, clientId: "app", auth: login, allowFrom: ["*"], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} }, { fetch: f });
   assert.equal((await ch.send({ channel: "teams", target: "Bob@Example.com", text: "hello" })).ok, true);
+  assert.match(calls.filter((c) => c.url.endsWith("/token")).at(-1)!.body, /Chat\.ReadWrite/, "with private chats on, the bridge asks for them");
   const made = calls.find((c) => c.method === "POST" && c.url.endsWith("/chats"))!;
   assert.deepEqual(JSON.parse(made.body).members.map((m: Record<string, string>) => m["user@odata.bind"]), ["https://graph.microsoft.com/v1.0/users('frank-id')", "https://graph.microsoft.com/v1.0/users('bob@example.com')"]);
   assert.match(calls.at(-1)!.url, /\/chats\/posted-\d+\/messages$/);

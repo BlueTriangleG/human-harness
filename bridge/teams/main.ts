@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { badTarget, runBridge } from "../../src/channels/bridge.ts";
 import type { Channel, Delivered, InboundMessage } from "../../src/channels/types.ts";
 import type { Logger } from "../../src/log.ts";
-import { GraphError, Tokens, Watch, type Allow, type Fetch } from "./graph.ts";
+import { GraphError, scopesFor, Tokens, Watch, type Allow, type Fetch } from "./graph.ts";
 
 export interface Own extends Allow { tenant: string; clientId: string; team: string; channel: string; auth: string; media?: string }
 
@@ -16,7 +16,7 @@ const EVERY_MS = 10_000;
 
 export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger, "info" | "warn">, o: { fetch?: Fetch; wait?: (ms: number) => Promise<void> } = {}): Channel {
   const f = o.fetch ?? fetch, wait = o.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
-  const tokens = new Tokens(f, own.tenant, own.clientId, own.auth);
+  const tokens = new Tokens(f, own.tenant, own.clientId, own.auth, scopesFor(own));
   const watch = new Watch(f, tokens, own, own, name, seenFile);
   let open = false, running = false;
   return {

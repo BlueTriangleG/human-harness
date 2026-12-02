@@ -14,7 +14,7 @@ import { ownerSenders } from "../repair/instances.ts";
 import { GUARD_DIR } from "../repair/machine.ts";
 import { bridgeRecord, stopRecorded } from "../repair/restart.ts";
 import { link, type Connect } from "../../bridge/whatsapp/link.ts";
-import { graph, placeOf, signIn, type Fetch } from "../../bridge/teams/graph.ts";
+import { graph, placeOf, scopesFor, signIn, type Fetch } from "../../bridge/teams/graph.ts";
 import { bridgeSocket, bridgeStatus, type BridgeStatus } from "./bridge.ts";
 
 /** A chat app HH has a bridge for: its directory under bridge/, its module, the channel name it goes by, how its sender ids look */
@@ -221,9 +221,9 @@ export async function pairWhatsApp(stateDir: string, channel: string, phone: str
 export async function linkTeams(stateDir: string, channel: string, o: { onCode(link: string, code: string): void; fetch?: Fetch; wait?: (ms: number) => Promise<void> }): Promise<{ upn: string; channel: string; auth: string }> {
   const file = bridgeFile(stateDir, channel);
   if (!existsSync(file)) throw new Error(`${file} is not there: hh channels add teams first (it names the tenant, the team and the channel)`);
-  const own = JSON.parse(readFileSync(file, "utf8")) as { tenant: string; clientId: string; team: string; channel: string; auth: string };
+  const own = JSON.parse(readFileSync(file, "utf8")) as { tenant: string; clientId: string; team: string; channel: string; auth: string; allowFrom?: string[] };
   const f = o.fetch ?? fetch;
-  const t = await signIn(f, own.tenant, own.clientId, o.onCode, o.wait ? { wait: o.wait } : {});
+  const t = await signIn(f, own.tenant, own.clientId, o.onCode, { scope: scopesFor({ allowFrom: own.allowFrom ?? [] }), ...(o.wait ? { wait: o.wait } : {}) });
   const me = await graph(f, t.access, "/me?$select=userPrincipalName");
   const upn = String(me.userPrincipalName ?? "").toLowerCase();
   writeFileSync(own.auth, JSON.stringify({ refresh: t.refresh, upn }), { mode: 0o600 });

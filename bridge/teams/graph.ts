@@ -8,8 +8,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import type { InboundMessage } from "../../src/channels/types.ts";
 
 export type Fetch = typeof fetch;
-/** What the role's account may do: post and read channel messages, its own chats, see the team, the channel and people's names */
-export const SCOPES = "ChannelMessage.Send ChannelMessage.Read.All Chat.ReadWrite Team.ReadBasic.All Channel.ReadBasic.All User.ReadBasic.All offline_access";
+/** What the role's account may do: post and read channel messages, see the team, the channel and people's names */
+export const SCOPES = "ChannelMessage.Send ChannelMessage.Read.All Team.ReadBasic.All Channel.ReadBasic.All User.ReadBasic.All offline_access";
+/** What it asks for: with private chats on (allowFrom set) its own chats too. Chat.ReadWrite is a consent of its own
+ * (an admin's, where people may not consent for themselves): a channel alone never waits for it */
+export const scopesFor = (allow: Pick<Allow, "allowFrom">): string => (allow.allowFrom.length ? `${SCOPES} Chat.ReadWrite` : SCOPES);
 const GRAPH = "https://graph.microsoft.com/v1.0";
 const login = (tenant: string, path: string): string => `https://login.microsoftonline.com/${encodeURIComponent(tenant)}/oauth2/v2.0/${path}`;
 
@@ -39,9 +42,9 @@ export interface Login { refresh: string; upn?: string }
  * The device code sign-in: say(link, code) once, for a person to open the link and sign in as the role's account (and do
  * its multi-factor step); settles with the tokens when they have, or rejects (refused, expired, stopped).
  */
-export async function signIn(f: Fetch, tenant: string, clientId: string, say: (link: string, code: string) => void, o: { wait?: (ms: number) => Promise<void>; stop?: AbortSignal; now?: () => number } = {}): Promise<{ access: string; refresh: string }> {
+export async function signIn(f: Fetch, tenant: string, clientId: string, say: (link: string, code: string) => void, o: { wait?: (ms: number) => Promise<void>; stop?: AbortSignal; now?: () => number; scope?: string } = {}): Promise<{ access: string; refresh: string }> {
   const wait = o.wait ?? ((ms) => new Promise((r) => setTimeout(r, ms))), now = o.now ?? Date.now;
-  const d = await form(f, login(tenant, "devicecode"), { client_id: clientId, scope: SCOPES });
+  const d = await form(f, login(tenant, "devicecode"), { client_id: clientId, scope: o.scope ?? SCOPES });
   if (typeof d.device_code !== "string") throw new Error(`Microsoft refused the sign-in: ${why(d)}`);
   say(String(d.verification_uri), String(d.user_code));
   let every = (Number(d.interval) || 5) * 1000;
@@ -65,16 +68,16 @@ export async function signIn(f: Fetch, tenant: string, clientId: string, say: (l
 export class Tokens {
   lapsed = false;
   private access?: { token: string; until: number };
-  private readonly f: Fetch; private readonly tenant: string; private readonly clientId: string; private readonly file: string; private readonly now: () => number;
-  constructor(f: Fetch, tenant: string, clientId: string, file: string, now: () => number = Date.now) {
-    this.f = f; this.tenant = tenant; this.clientId = clientId; this.file = file; this.now = now;
+  private readonly f: Fetch; private readonly tenant: string; private readonly clientId: string; private readonly file: string; private readonly scope: string; private readonly now: () => number;
+  constructor(f: Fetch, tenant: string, clientId: string, file: string, scope = SCOPES, now: () => number = Date.now) {
+    this.f = f; this.tenant = tenant; this.clientId = clientId; this.file = file; this.scope = scope; this.now = now;
   }
   async get(): Promise<string | undefined> {
     if (this.access && this.access.until - 5 * 60_000 > this.now()) return this.access.token;
     let saved: Login;
     try { saved = JSON.parse(readFileSync(this.file, "utf8")) as Login; } catch { this.lapsed = true; return undefined; }
     let t: Record<string, unknown>;
-    try { t = await form(this.f, login(this.tenant, "token"), { grant_type: "refresh_token", client_id: this.clientId, refresh_token: saved.refresh, scope: SCOPES }); }
+    try { t = await form(this.f, login(this.tenant, "token"), { grant_type: "refresh_token", client_id: this.clientId, refresh_token: saved.refresh, scope: this.scope }); }
     catch { return undefined; }
     if (typeof t.access_token !== "string") {
       this.access = undefined;
