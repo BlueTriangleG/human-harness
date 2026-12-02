@@ -1,9 +1,10 @@
 // Microsoft Teams through Microsoft Graph, as the role's own Microsoft 365 account (delegated permissions, device code
-// sign-in, no secret, no public endpoint): the sign-in, the tokens, and one channel watched by polling. No SDK: fetch only,
-// injected, so it is tested without the network. The channel's own file names the place (tenant, team, channel) and the
-// Entra app (clientId, a public client: "Allow public client flows" on, no redirect URI); the login file holds the refresh
-// token (0600). HH's Teams targets: "thread:<root message id>" (a reply in that thread), "channel" (a new post), and a
-// sign-in name (name@company: a private chat with that person).
+// sign-in, no secret, no public endpoint): the sign-in, the tokens, and the channels the account is in, watched by polling.
+// No SDK: fetch only, injected, so it is tested without the network. The channel's own file names the organization
+// (tenant), optionally one team or one channel to keep to, and the Entra app (clientId, a public client: "Allow public
+// client flows" on, no redirect URI); the login file holds the refresh token (0600). HH's Teams targets:
+// "thread:<team id>/<channel id>/<root message id>" (a reply in that thread), "channel:<channel name or id>" (a new post
+// there), and a sign-in name (name@company: a private chat with that person).
 import { readFileSync, writeFileSync } from "node:fs";
 import type { InboundMessage } from "../../src/channels/types.ts";
 
@@ -136,8 +137,18 @@ export const bodyOf = (text: string): { body: { contentType: "html"; content: st
   ({ body: { contentType: "html", content: text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>") } });
 
 export interface Allow { allowFrom: readonly string[]; groupAllowFrom: readonly string[] }
-/** A channel message no one put to the role (no @mention, not in its thread): the gate decides on it, as on what the senses bring */
-export interface Heard { id: string; root: string; who: string; text: string; about?: string }
+/** A channel message no one put to the role (no @mention, not in its thread): the gate decides on it, as on what the senses bring.
+ * thread: the target to answer it in; where: the channel's name */
+export interface Heard { id: string; thread: string; where: string; who: string; text: string; about?: string }
+/** A channel the role is in: its team, its id, and the name it goes by (the channel's, then the team's in brackets) */
+export interface Spot { team: string; channel: string; name: string }
+/** Where the role is: its organization, and one team or one channel to keep to if set (unset: everywhere it is a member) */
+export interface Where { tenant: string; team?: string; channel?: string }
+/** How often the list of channels is asked again (a channel the role joins is watched from then on) */
+const SPOTS_MS = 10 * 60_000;
+const msgs = (p: { team: string; channel: string }): string => `/teams/${encodeURIComponent(p.team)}/channels/${encodeURIComponent(p.channel)}/messages`;
+/** HH's target for a reply in a thread */
+export const threadOf = (p: { team: string; channel: string }, root: string): string => `thread:${p.team}/${p.channel}/${root}`;
 /** How old a message heard in passing may be and still be news: older ones are history (a restart, the channel switched) */
 const HEARD_MS = 15 * 60_000;
 type Said = InboundMessage & { messageId: string };
@@ -146,7 +157,7 @@ type Said = InboundMessage & { messageId: string };
 interface Seen { from: string; seen: string[]; threads: string[] }
 
 /**
- * One channel, watched: every poll reads its newest root posts with their replies (one call) and hands on, oldest first,
+ * The role's channels, watched: every poll reads each one's newest root posts with their replies (a call each) and hands on, oldest first,
  * each message that arrived since the watch first ran and was not handed on before, is not the role's own, and is either
  * an @mention of the role or a reply in a thread the role is in (it posted there, or was @mentioned there): those go to
  * the role (say); the channel's other messages, from the last fifteen minutes, are heard in passing (heard). Who may be
@@ -156,29 +167,45 @@ interface Seen { from: string; seen: string[]; threads: string[] }
  */
 export class Watch {
   private me?: string;
-  private where?: string;
+  private spots: Spot[] = [];
+  private spotsAt = -Infinity;
   private readonly names = new Map<string, string>();
   /** A person's sign-in name → the private chat with them; a chat → its last message read */
   private readonly chats = new Map<string, string>();
   private readonly lastRead = new Map<string, string>();
   private readonly state: Seen;
-  private readonly f: Fetch; private readonly tokens: Pick<Tokens, "get">; private readonly place: Place; private readonly allow: Allow;
+  private readonly f: Fetch; private readonly tokens: Pick<Tokens, "get">; private readonly where: Where; private readonly allow: Allow;
   private readonly name: string; private readonly stateFile: string; private readonly now: () => number;
-  constructor(f: Fetch, tokens: Pick<Tokens, "get">, place: Place, allow: Allow, name: string, stateFile: string, now: () => number = Date.now) {
-    this.f = f; this.tokens = tokens; this.place = place; this.allow = allow; this.name = name; this.stateFile = stateFile; this.now = now;
+  constructor(f: Fetch, tokens: Pick<Tokens, "get">, where: Where, allow: Allow, name: string, stateFile: string, now: () => number = Date.now) {
+    this.f = f; this.tokens = tokens; this.where = where; this.allow = allow; this.name = name; this.stateFile = stateFile; this.now = now;
     let s: Partial<Seen> = {};
     try { s = JSON.parse(readFileSync(stateFile, "utf8")) as Partial<Seen>; } catch { /* first run */ }
     this.state = { from: s.from ?? new Date(now()).toISOString(), seen: s.seen ?? [], threads: s.threads ?? [] };
     if (!s.from) this.save();
   }
   private save(): void { writeFileSync(this.stateFile, JSON.stringify(this.state), { mode: 0o600 }); }
-  private get messages(): string { return `/teams/${encodeURIComponent(this.place.team)}/channels/${encodeURIComponent(this.place.channel)}/messages`; }
   private async call(path: string, body?: unknown): Promise<Record<string, any>> { return graph(this.f, await this.tokens.get(), path, body); }
 
   /** The role's own user id (asked once) */
   async self(): Promise<string> { return (this.me ??= String((await this.call("/me?$select=id")).id)); }
-  /** The channel's name (asked once) */
-  async channelName(): Promise<string> { return (this.where ??= String((await this.call(`/teams/${encodeURIComponent(this.place.team)}/channels/${encodeURIComponent(this.place.channel)}?$select=displayName`)).displayName ?? "Teams")); }
+  /**
+   * The channels watched: every channel of every team the account is a member of (of the private ones, those it is in),
+   * or only the team or channel the own file keeps to; asked again every ten minutes
+   */
+  async places(): Promise<Spot[]> {
+    if (this.now() - this.spotsAt < SPOTS_MS) return this.spots;
+    const teams = ((await this.call("/me/joinedTeams?$select=id,displayName")).value ?? []) as Array<{ id: string; displayName?: string }>;
+    const out: Spot[] = [];
+    for (const t of teams.filter((t) => !this.where.team || t.id === this.where.team)) {
+      const chs = ((await this.call(`/teams/${encodeURIComponent(t.id)}/channels?$select=id,displayName`)).value ?? []) as Array<{ id: string; displayName?: string }>;
+      for (const c of chs.filter((c) => !this.where.channel || c.id === this.where.channel)) out.push({ team: t.id, channel: c.id, name: `${c.displayName ?? c.id} (${t.displayName ?? t.id})` });
+    }
+    this.spots = out;
+    this.spotsAt = this.now();
+    return out;
+  }
+  /** How many channels are watched (as of the last poll) */
+  get watching(): number { return this.spots.length; }
   /** A sender's sign-in name, asked once per person; their id when Graph will not say */
   private async upn(id: string): Promise<string> {
     if (!this.names.has(id)) {
@@ -187,7 +214,7 @@ export class Watch {
     }
     return this.names.get(id)!;
   }
-  /** Remember a thread the role is in, so replies there are heard (the newest 200) */
+  /** Remember a thread the role is in ("<channel id>/<root id>"), so replies there are heard (the newest 200) */
   join(root: string): void {
     if (this.state.threads.includes(root)) return;
     this.state.threads = [...this.state.threads, root].slice(-200);
@@ -200,36 +227,43 @@ export class Watch {
   }
 
   /** The messages to hand on now, oldest first: to the role, and heard in passing; take each with taken(id) once it is handed on */
-  // ponytail: one call reads the newest 25 threads; a reply in a thread older than those is not heard. Poll older joined threads' /replies if that matters.
+  // ponytail: one call per channel reads its newest 25 threads; a reply in a thread older than those is not heard. Poll older joined threads' /replies if that matters.
+  // ponytail: ids are Graph's message ids, unique within a channel (they are the creation time in ms): two channels' messages in the same millisecond would count as one. Key by channel too if that ever bites.
   async poll(): Promise<{ say: Said[]; heard: Heard[] }> {
     const me = await this.self();
-    const roots = ((await this.call(`${this.messages}?$top=25&$expand=replies`)).value ?? []) as GMessage[];
     const out: Array<{ at: number; m: Said }> = [];
     const heard: Array<{ at: number; h: Heard }> = [];
+    for (const p of await this.places()) await this.channel(me, p, out, heard);
+    if (this.allow.allowFrom.length) await this.privately(me, out);
+    const oldest = <T>(xs: Array<{ at: number } & T>): Array<{ at: number } & T> => xs.sort((a, b) => a.at - b.at);
+    return { say: oldest(out).map((x) => x.m), heard: oldest(heard).map((x) => x.h) };
+  }
+
+  /** One channel's newest threads: what is put to the role into out, the rest into heard */
+  private async channel(me: string, p: Spot, out: Array<{ at: number; m: Said }>, heard: Array<{ at: number; h: Heard }>): Promise<void> {
+    const roots = ((await this.call(`${msgs(p)}?$top=25&$expand=replies`)).value ?? []) as GMessage[];
     const mine = (m: GMessage): number[] => (m.mentions ?? []).filter((x) => x.mentioned?.user?.id === me).map((x) => x.id ?? -1);
     for (const root of roots.filter(real)) {
       const thread = [root, ...(root.replies ?? []).filter(real)];
-      if (thread.some((m) => m.from?.user?.id === me || mine(m).length)) this.join(root.id);
+      const key = `${p.channel}/${root.id}`, target = threadOf(p, root.id);
+      if (thread.some((m) => m.from?.user?.id === me || mine(m).length)) this.join(key);
       const rootText = textOf(root.body?.content ?? "", mine(root));
       for (const m of thread) {
         const at = Date.parse(m.createdDateTime ?? "") || 0;
         if (at <= Date.parse(this.state.from) || this.state.seen.includes(m.id!) || m.from!.user!.id === me) continue;
         const sender = await this.upn(m.from!.user!.id!);
         if (!this.allow.groupAllowFrom.some((a) => a === "*" || a.toLowerCase() === sender || a === m.from!.user!.id)) { this.taken(m.id!); continue; }
-        if (!mine(m).length && !(m !== root && this.state.threads.includes(root.id))) {
+        if (!mine(m).length && !(m !== root && this.state.threads.includes(key))) {
           if (at < this.now() - HEARD_MS) this.taken(m.id!);
-          else heard.push({ at, h: { id: m.id!, root: root.id, who: m.from!.user!.displayName || sender, text: textOf(m.body?.content ?? ""), ...(m !== root && rootText ? { about: rootText.slice(0, 80) } : {}) } });
+          else heard.push({ at, h: { id: m.id!, thread: target, where: p.name, who: m.from!.user!.displayName || sender, text: textOf(m.body?.content ?? ""), ...(m !== root && rootText ? { about: rootText.slice(0, 80) } : {}) } });
           continue;
         }
         out.push({ at, m: {
           channel: this.name, text: textOf(m.body?.content ?? "", mine(m)), senderId: sender, messageId: m.id!, isGroup: true,
-          conversationId: `thread:${root.id}`, ...(m !== root && rootText ? { replyToBody: rootText.slice(0, 500) } : {}),
+          conversationId: target, ...(m !== root && rootText ? { replyToBody: rootText.slice(0, 500) } : {}),
         } });
       }
     }
-    if (this.allow.allowFrom.length) await this.privately(me, out);
-    const oldest = <T>(xs: Array<{ at: number } & T>): Array<{ at: number } & T> => xs.sort((a, b) => a.at - b.at);
-    return { say: oldest(out).map((x) => x.m), heard: oldest(heard).map((x) => x.h) };
   }
 
   /** The private chats with a new last message (the newest 20 chats): their messages to hand on, into out */
@@ -244,7 +278,7 @@ export class Watch {
         if (at <= Date.parse(this.state.from) || this.state.seen.includes(m.id) || user.id === me) continue;
         const sender = await this.upn(user.id!);
         this.chats.set(sender, c.id);
-        if (!this.allow.allowFrom.some((a) => (a === "*" ? user.tenantId === this.place.tenant : a.toLowerCase() === sender || a === user.id))) { this.taken(m.id); continue; }
+        if (!this.allow.allowFrom.some((a) => (a === "*" ? user.tenantId === this.where.tenant : a.toLowerCase() === sender || a === user.id))) { this.taken(m.id); continue; }
         out.push({ at, m: { channel: this.name, text: textOf(m.body?.content ?? ""), senderId: sender, messageId: m.id, isGroup: false } });
       }
       this.lastRead.set(c.id, last.id);
@@ -252,22 +286,32 @@ export class Watch {
   }
 
   /**
-   * Post: target "thread:<root id>" replies there, "channel" starts a new thread (the role is in that thread from then on),
-   * a sign-in name writes in the private chat with that person (Graph gives the chat there is, or starts one)
+   * Post: target "thread:<team>/<channel>/<root id>" replies there, "channel:<name or id>" starts a new thread in that
+   * channel (the role is in the thread from then on), a sign-in name writes in the private chat with that person (Graph
+   * gives the chat there is, or starts one). Anything else, or a channel name that is not one of its channels or is
+   * more than one: null
    */
   async post(target: string, text: string): Promise<string | null> {
     const t = target.trim();
-    if (/^[^@\s'"]+@[^@\s'"]+$/.test(t)) {
+    if (/^[^@\s'"/:]+@[^@\s'"/:]+\.[^@\s'"/:]+$/.test(t)) {   // a sign-in name; never a thread (a channel id has an @ too)
       const who = t.toLowerCase(), me = await this.self();
       const member = (u: string) => ({ "@odata.type": "#microsoft.graph.aadUserConversationMember", roles: ["owner"], "user@odata.bind": `${GRAPH}/users('${u}')` });
       const chat = this.chats.get(who) ?? String((await this.call("/chats", { chatType: "oneOnOne", members: [member(me), member(who)] })).id);
       this.chats.set(who, chat);
       return String((await this.call(`/chats/${encodeURIComponent(chat)}/messages`, bodyOf(text))).id);
     }
-    const root = /^thread:(.+)$/.exec(t)?.[1];
-    if (!root && t !== "channel") return null;
-    const r = await this.call(root ? `${this.messages}/${encodeURIComponent(root)}/replies` : this.messages, bodyOf(text));
-    this.join(root ?? String(r.id));
+    const th = /^thread:([^/]+)\/([^/]+)\/(.+)$/.exec(t);
+    if (th) {
+      const r = await this.call(`${msgs({ team: th[1]!, channel: th[2]! })}/${encodeURIComponent(th[3]!)}/replies`, bodyOf(text));
+      this.join(`${th[2]}/${th[3]}`);
+      return String(r.id);
+    }
+    // a new post: in the one channel watched with that id or name ("Builders", or "General (Senatra)" where names repeat)
+    const want = /^channel:(.+)$/.exec(t)?.[1]?.trim().toLowerCase();
+    const hits = want ? (await this.places()).filter((p) => [p.channel.toLowerCase(), p.name.toLowerCase(), p.name.toLowerCase().replace(/ \(.*\)$/, "")].includes(want)) : [];
+    if (hits.length !== 1) return null;
+    const r = await this.call(msgs(hits[0]!), bodyOf(text));
+    this.join(`${hits[0]!.channel}/${r.id}`);
     return String(r.id);
   }
 }

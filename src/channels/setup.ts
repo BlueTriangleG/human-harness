@@ -109,13 +109,13 @@ export function addChannel(cfg: Pick<Config, "stateDir" | "workspace">, configFi
   const name = o.name ?? app.channel;
   const bad = [...o.allow, ...o.groupAllow, ...(o.ownerId ? [o.ownerId] : [])].find((x) => x !== "*" && !app.sender.test(x));
   if (bad !== undefined) throw new Error(`"${bad}" is not ${app.idHint} (nor *)`);
-  // a Teams channel is a group: who may be heard there is --group-allow; private chats are not watched (yet)
+  // Teams channels are groups: who may be heard there is --group-allow; --allow is for its private chats
   if (app.app === "teams" ? !o.groupAllow.length : !o.allow.length) throw new Error(app.app === "teams"
     ? "give at least one --group-allow: in a Teams channel the bridge hears only the people on it (their sign-in names, or *)"
     : "give at least one --allow: with an empty list the bridge takes nobody's private messages");
   if (app.app === "qq" && (!o.appId || !o.appSecret)) throw new Error("QQ needs --app-id, and the app secret on standard input");
   const place = app.app === "teams" ? placeOf(o.link ?? "") : null;
-  if (app.app === "teams" && (!place || !o.clientId)) throw new Error("Teams needs --link (the channel's \"Get link to channel\") and --client-id (the Entra app's)");
+  if (app.app === "teams" && (!place || !o.clientId)) throw new Error("Teams needs --link (any channel's \"Get link to channel\": it names the organization) and --client-id (the Entra app's)");
   const done: string[] = [];
   const file = bridgeFile(cfg.stateDir, name);
   if (existsSync(file)) throw new Error(`${file} is there already: this channel is set up (hh channels remove ${name} first, or edit the file)`);
@@ -123,7 +123,7 @@ export function addChannel(cfg: Pick<Config, "stateDir" | "workspace">, configFi
   const low = (ids: string[]): string[] => (app.app === "teams" ? ids.map((x) => x.toLowerCase()) : ids);
   const own = app.app === "qq"
     ? { appId: o.appId, appSecret: o.appSecret, allowFrom: o.allow, groupAllowFrom: o.groupAllow }
-    : { ...(place ? { ...place, clientId: o.clientId } : {}), auth: o.auth ?? join(cfg.stateDir, "channels", `${name}.auth`), allowFrom: low(o.allow), groupAllowFrom: low(o.groupAllow) };
+    : { ...(place ? { tenant: place.tenant, clientId: o.clientId } : {}), auth: o.auth ?? join(cfg.stateDir, "channels", `${name}.auth`), allowFrom: low(o.allow), groupAllowFrom: low(o.groupAllow) };
   writeFileSync(file, `${JSON.stringify(own, null, 2)}\n`, { mode: 0o600 });
   chmodSync(file, 0o600);
   done.push(`wrote ${file} (0600): ${o.allow.length} allowed in private, ${o.groupAllow.length} in groups`);
@@ -214,23 +214,21 @@ export async function pairWhatsApp(stateDir: string, channel: string, phone: str
 }
 
 /**
- * The role's Teams sign-in (hh channels link teams): the device code flow against the channel's tenant and app, for a
+ * The role's Teams sign-in (hh channels link teams): the device code flow against the organization and app, for a
  * person to sign in as the role's own account; the refresh token goes to the channel's login file (0600). Then it checks
- * that the account can see the channel. onCode gets the link and the code once. Returns the account's sign-in name and the
- * channel's name.
+ * that the account is in a team. onCode gets the link and the code once. Returns the account's sign-in name and its teams.
  */
-export async function linkTeams(stateDir: string, channel: string, o: { onCode(link: string, code: string): void; fetch?: Fetch; wait?: (ms: number) => Promise<void> }): Promise<{ upn: string; channel: string; auth: string }> {
+export async function linkTeams(stateDir: string, channel: string, o: { onCode(link: string, code: string): void; fetch?: Fetch; wait?: (ms: number) => Promise<void> }): Promise<{ upn: string; teams: string[]; auth: string }> {
   const file = bridgeFile(stateDir, channel);
-  if (!existsSync(file)) throw new Error(`${file} is not there: hh channels add teams first (it names the tenant, the team and the channel)`);
-  const own = JSON.parse(readFileSync(file, "utf8")) as { tenant: string; clientId: string; team: string; channel: string; auth: string; allowFrom?: string[] };
+  if (!existsSync(file)) throw new Error(`${file} is not there: hh channels add teams first (it names the organization and the app)`);
+  const own = JSON.parse(readFileSync(file, "utf8")) as { tenant: string; clientId: string; auth: string; allowFrom?: string[] };
   const f = o.fetch ?? fetch;
   const t = await signIn(f, own.tenant, own.clientId, o.onCode, { scope: scopesFor({ allowFrom: own.allowFrom ?? [] }), ...(o.wait ? { wait: o.wait } : {}) });
   const me = await graph(f, t.access, "/me?$select=userPrincipalName");
   const upn = String(me.userPrincipalName ?? "").toLowerCase();
   writeFileSync(own.auth, JSON.stringify({ refresh: t.refresh, upn }), { mode: 0o600 });
   chmodSync(own.auth, 0o600);
-  let ch: Record<string, unknown>;
-  try { ch = await graph(f, t.access, `/teams/${encodeURIComponent(own.team)}/channels/${encodeURIComponent(own.channel)}?$select=displayName`); }
-  catch (e) { throw new Error(`signed in as ${upn}, but that account cannot see the channel (${String(e)}): add it to the team, then hh channels restart ${channel}`); }
-  return { upn, channel: String(ch.displayName ?? own.channel), auth: own.auth };
+  const teams = ((await graph(f, t.access, "/me/joinedTeams?$select=displayName")).value ?? []) as Array<{ displayName?: string }>;
+  if (!teams.length) throw new Error(`signed in as ${upn}, but that account is in no team: add it to one, then hh channels restart ${channel}`);
+  return { upn, teams: teams.map((x) => String(x.displayName)), auth: own.auth };
 }

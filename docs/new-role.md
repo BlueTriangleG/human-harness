@@ -116,8 +116,8 @@ node src/cli.ts channels add qq --app-id <id> --allow <the owner's openid> --own
 node src/cli.ts channels add whatsapp --allow +<the owner's number> --owner-id +<the owner's number>
 node src/cli.ts channels link whatsapp --phone +<the role's account number>
 
-# Teams: one channel, as the role's own Microsoft 365 account (see below); the channel's link from "Get link to channel"
-node src/cli.ts channels add teams --link '<the channel's link>' --client-id <the Entra app's id> --group-allow <name@company> --owner-id <the owner's name@company>
+# Teams: the channels the role's own Microsoft 365 account is in (see below); any channel's link ("Get link to channel") names the organization
+node src/cli.ts channels add teams --link '<a channel's link>' --client-id <the Entra app's id> --group-allow <name@company> --owner-id <the owner's name@company>
 node src/cli.ts channels link teams                     # a device code: a person signs in as the role's account
 
 node src/cli.ts modules install      # the bridge's packages and its launchd job; the bridge starts
@@ -151,12 +151,13 @@ nothing; run it again for a new code. It refuses while the bridge is running (on
 is there already. There is no QR code. An existing login directory put at that path works as well, without linking.
 
 **Teams.** The role needs a Microsoft 365 account of its own (a user with a Teams licence; never the owner's: a post
-would read as the owner's own) that is a member of the team, and an Entra app in that tenant: single tenant, "Allow
+would read as the owner's own), a member of the teams it is to be in, and an Entra app in that tenant: single tenant, "Allow
 public client flows" on, no redirect URI or secret, with the delegated permissions `ChannelMessage.Send`,
 `ChannelMessage.Read.All` (admin consent), `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `User.ReadBasic.All`,
 `offline_access`, and `Chat.ReadWrite` for private chats. `channels link teams` prints a link and a code: sign in there as the role's account (its multi-factor
-step is a person's), and it keeps the refresh token in `<state>/channels/teams.auth` (0600). The bridge polls the channel
-every ten seconds. From the people on `--group-allow`, a post that @mentions the role and replies in threads it is in
+step is a person's), and it keeps the refresh token in `<state>/channels/teams.auth` (0600). The bridge watches every
+channel of every team the account is in (`team` or `channel` in its own file keeps it to one), each every ten seconds,
+and a team or channel it joins within ten minutes. From the people on `--group-allow`, a post that @mentions the role and replies in threads it is in
 go to the role, which answers in the thread; the channel's other messages go to its gate, as WeChat's do through the
 senses: it is woken for the ones it would care about, and may answer them in their thread. With `--allow` (sign-in names, or `'*'` for anyone in the role's own
 organization) it also reads its private (1:1) chats and answers there; group chats are not read. Only then does it ask

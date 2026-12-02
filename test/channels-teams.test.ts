@@ -17,7 +17,8 @@ const ME = "frank-id", ALICE = "alice-id", BOB = "bob-id";
 const UPN: Record<string, string> = { [ME]: "frank@example.com", [ALICE]: "Alice@Example.com", [BOB]: "bob@example.com" };
 
 /** A fake Graph and login: answers by path, records every call */
-function fake(o: { roots?: () => GMessage[]; token?: () => Record<string, unknown>; chats?: () => GChat[]; chat?: (id: string) => GMessage[] } = {}) {
+function fake(o: { roots?: (channel: string) => GMessage[]; token?: () => Record<string, unknown>; chats?: () => GChat[]; chat?: (id: string) => GMessage[];
+  teams?: () => Array<{ id: string; displayName: string }>; channels?: (team: string) => Array<{ id: string; displayName: string }> } = {}) {
   const calls: Array<{ url: string; method: string; body: string }> = [];
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
   const f: Fetch = async (input, init) => {
@@ -29,12 +30,15 @@ function fake(o: { roots?: () => GMessage[]; token?: () => Record<string, unknow
     if (path.startsWith("/me/chats?")) return json({ value: o.chats ? o.chats() : [] });
     const chat = /^\/chats\/([^/]+)\/messages\?/.exec(path);
     if (chat) return json({ value: o.chat ? o.chat(decodeURIComponent(chat[1]!)) : [] });
+    if (path.startsWith("/me/joinedTeams?")) return json({ value: o.teams ? o.teams() : [{ id: "team-1", displayName: "Team One" }] });
+    const team = /^\/teams\/([^/]+)\/channels\?/.exec(path);
+    if (team) return json({ value: o.channels ? o.channels(decodeURIComponent(team[1]!)) : [{ id: CH, displayName: "agents" }] });
     if (path.startsWith("/me")) return json({ id: ME, userPrincipalName: UPN[ME] });
     const user = /^\/users\/([^?]+)/.exec(path);
     if (user) return json({ userPrincipalName: UPN[decodeURIComponent(user[1]!)] });
-    if (/\/channels\/[^/]+\?\$select=displayName/.test(path)) return json({ displayName: "agents" });
     if (method === "POST") return json({ id: `posted-${calls.length}` }, 201);
-    if (path.includes("/messages?")) return json({ value: o.roots ? o.roots() : [] });
+    const channel = /\/channels\/([^/]+)\/messages\?/.exec(path);
+    if (channel) return json({ value: o.roots ? o.roots(decodeURIComponent(channel[1]!)) : [] });
     return json({}, 404);
   };
   return { f, calls };
@@ -49,7 +53,12 @@ function setup() {
   writeFileSync(login, JSON.stringify({ refresh: "rt" }), { mode: 0o600 });
   return { dir, login, seen: join(dir, "teams.seen.json") };
 }
-const place = { tenant: "tenant-1", team: "team-1", channel: "19:abc123@thread.tacv2" };
+const CH = "19:abc123@thread.tacv2";
+const place = { tenant: "tenant-1", team: "team-1", channel: CH };
+/** The role's organization, nothing to keep to: every channel it is in */
+const where = { tenant: "tenant-1" };
+/** A thread in the agents channel, as HH's target */
+const T1 = `thread:team-1/${CH}/`;
 const START = Date.parse("2026-12-02T00:00:00Z");
 
 test("a Teams channel's link names its tenant, team and channel; anything else is not one", () => {
@@ -68,7 +77,7 @@ test("a poll hands the role @mentions of it and replies in its threads, and hear
   let roots: GMessage[] = [msg("old", ALICE, '<at id="0">Frank</at> before it started', "2026-12-01T23:00:00Z", atMe())];
   const { f } = fake({ roots: () => roots });
   const allow = { allowFrom: [], groupAllowFrom: ["alice@example.com", "bob@example.com"] };
-  const w = new Watch(f, new Tokens(f, "tenant-1", "app", login), place, allow, "teams", seen, () => START);
+  const w = new Watch(f, new Tokens(f, "tenant-1", "app", login), where, allow, "teams", seen, () => START);
   assert.deepEqual(await w.poll(), { say: [], heard: [] }, "what was there before the watch first ran is not handed on");
 
   roots = [
@@ -82,17 +91,17 @@ test("a poll hands the role @mentions of it and replies in its threads, and hear
   ];
   const got = await w.poll();
   assert.deepEqual(got.say.map((m) => m.messageId), ["r1", "r1-a"], "r2 is not the role's thread; carol is not allowed; system events are not messages; its own reply is not");
-  assert.deepEqual(got.say[0], { channel: "teams", text: "what is on today?", senderId: "alice@example.com", messageId: "r1", isGroup: true, conversationId: "thread:r1" });
+  assert.deepEqual(got.say[0], { channel: "teams", text: "what is on today?", senderId: "alice@example.com", messageId: "r1", isGroup: true, conversationId: `${T1}r1` });
   assert.equal(got.say[1]!.replyToBody, "what is on today?", "a reply carries what its thread opened with");
   assert.deepEqual(got.heard, [
-    { id: "r2", root: "r2", who: BOB, text: "lunch anyone?" },
-    { id: "r2-a", root: "r2", who: ALICE, text: "me", about: "lunch anyone?" },
+    { id: "r2", thread: `${T1}r2`, where: "agents (Team One)", who: BOB, text: "lunch anyone?" },
+    { id: "r2-a", thread: `${T1}r2`, where: "agents (Team One)", who: ALICE, text: "me", about: "lunch anyone?" },
   ], "the rest of the channel is heard in passing, a reply with what it answers");
   for (const m of got.say) w.taken(m.messageId);
   for (const h of got.heard) w.taken(h.id);
   assert.deepEqual(await w.poll(), { say: [], heard: [] }, "handed on once");
 
-  const again = new Watch(f, new Tokens(f, "tenant-1", "app", login), place, allow, "teams", seen, () => START + 1e9);
+  const again = new Watch(f, new Tokens(f, "tenant-1", "app", login), where, allow, "teams", seen, () => START + 1e9);
   assert.deepEqual(await again.poll(), { say: [], heard: [] }, "what was handed on, and when it first ran, outlive a restart");
 });
 
@@ -103,10 +112,36 @@ test("a reply in a thread the role was @mentioned in partway is heard from then 
     msg("r1-b", BOB, "it is in the notes", "2026-12-02T01:02:00Z"),
   ] })];
   const { f } = fake({ roots: () => roots });
-  const w = new Watch(f, new Tokens(f, "t", "app", login), place, { allowFrom: [], groupAllowFrom: ["*"] }, "teams", seen, () => START);
+  const w = new Watch(f, new Tokens(f, "t", "app", login), where, { allowFrom: [], groupAllowFrom: ["*"] }, "teams", seen, () => START);
   const got = await w.poll();
   assert.deepEqual(got.say.map((m) => [m.messageId, m.text]), [["r1-a", "do you know?"], ["r1-b", "it is in the notes"]]);
   assert.deepEqual(got.heard.map((h) => h.id), ["r1"], "what came before the @mention was only heard in passing");
+});
+
+test("every channel of every team it is in, each answered in its own threads; one joined later is watched within ten minutes; the own file can keep to one", async () => {
+  const { login, seen } = setup();
+  const B = "19:builders@thread.tacv2";
+  let teamsIn = [{ id: "team-1", displayName: "Team One" }];
+  const chans: Record<string, Array<{ id: string; displayName: string }>> = { "team-1": [{ id: CH, displayName: "agents" }], "team-2": [{ id: B, displayName: "Builders" }] };
+  const roots: Record<string, GMessage[]> = {
+    [CH]: [msg("a1", ALICE, '<at id="0">Frank</at> here', "2026-12-02T01:00:00Z", atMe())],
+    [B]: [msg("b1", BOB, '<at id="0">Frank</at> and here', "2026-12-02T01:01:00Z", atMe()), msg("b2", ALICE, "just chatting", "2026-12-02T01:02:00Z")],
+  };
+  const { f } = fake({ teams: () => teamsIn, channels: (t) => chans[t] ?? [], roots: (c) => roots[c] ?? [] });
+  let now = START;
+  const w = new Watch(f, new Tokens(f, "tenant-1", "app", login), where, { allowFrom: [], groupAllowFrom: ["*"] }, "teams", seen, () => now);
+  assert.deepEqual((await w.poll()).say.map((m) => m.messageId), ["a1"]);
+  teamsIn = [...teamsIn, { id: "team-2", displayName: "Team Two" }];
+  now += 9 * 60_000;
+  assert.deepEqual((await w.poll()).say.map((m) => m.messageId), ["a1"], "the list of channels is not asked again yet");
+  now += 2 * 60_000;
+  const got = await w.poll();
+  assert.deepEqual(got.say.map((m) => [m.messageId, m.conversationId]), [["a1", `${T1}a1`], ["b1", `thread:team-2/${B}/b1`]], "a team joined since: watched, answered in its own thread");
+  assert.deepEqual(got.heard.map((h) => [h.id, h.where, h.thread]), [["b2", "Builders (Team Two)", `thread:team-2/${B}/b2`]]);
+  assert.equal(w.watching, 2);
+
+  const one = new Watch(f, new Tokens(f, "tenant-1", "app", login), { ...where, channel: B }, { allowFrom: [], groupAllowFrom: ["*"] }, "teams", setup().seen, () => START);
+  assert.deepEqual((await one.poll()).say.map((m) => m.messageId), ["b1"], "kept to one channel");
 });
 
 test("heard in passing: the last fifteen minutes, to hhd's gate as sense events, taken once hhd has them and offered again when it has not", async () => {
@@ -119,7 +154,7 @@ test("heard in passing: the last fifteen minutes, to hhd's gate as sense events,
   let down = true, roundDone = () => {}, goOn = () => {};
   const round = () => new Promise<void>((r) => { roundDone = r; });
   let done = round();
-  const ch = teams("teams", { ...place, clientId: "app", auth: login, allowFrom: [], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} }, {
+  const ch = teams("teams", { ...where, clientId: "app", auth: login, allowFrom: [], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} }, {
     fetch: f,
     sense: async (events) => { got.push(events); if (down) throw new Error("hhd is not up"); },
     wait: () => { roundDone(); return new Promise<void>((r) => { goOn = r; }); },
@@ -128,8 +163,8 @@ test("heard in passing: the last fifteen minutes, to hhd's gate as sense events,
   await done;
   assert.deepEqual(got[0]!.map((e) => e.id), ["r1", "r1-a"], "half an hour old is history: not news to the gate");
   assert.deepEqual(got[0]![1], {
-    src: "teams", id: "r1-a", conv: "agents", sender: ALICE, isGroup: true, mentionsMe: false,
-    text: G.teams.heardReply(ALICE, "agents", "lunch anyone?", "me / too"), do: G.teams.answer("teams", "thread:r1"),
+    src: "teams", id: "r1-a", conv: "agents (Team One)", sender: ALICE, isGroup: true, mentionsMe: false,
+    text: G.teams.heardReply(ALICE, "agents (Team One)", "lunch anyone?", "me / too"), do: G.teams.answer("teams", `${T1}r1`),
   });
   const taken = () => (JSON.parse(readFileSync(seen, "utf8")) as { seen: string[] }).seen;
   assert.deepEqual(taken(), ["r0"], "hhd did not take them: not taken");
@@ -141,23 +176,26 @@ test("heard in passing: the last fifteen minutes, to hhd's gate as sense events,
   assert.deepEqual(taken(), ["r0", "r1", "r1-a"]);
   await ch.stop();
   goOn();
-  const long = senseOf("teams", "agents", { id: "x", root: "x", who: "Bob", text: "y".repeat(400) });
+  const long = senseOf("teams", { id: "x", thread: `${T1}x`, where: "agents (Team One)", who: "Bob", text: "y".repeat(400) });
   assert.equal(long.body, "y".repeat(400), "a long message: the line cut, the whole in the body");
 });
 
-test("posting: a reply goes to its thread and a new post to the channel, escaped; anything else is not a Teams target", async () => {
+test("posting: a reply goes to its thread and a new post to the channel named, escaped; anything else is not a Teams target", async () => {
   const { login, seen } = setup();
   const { f, calls } = fake();
-  const ch = teams("teams", { ...place, clientId: "app", auth: login, allowFrom: [], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} }, { fetch: f });
-  const r = await ch.send({ channel: "teams", target: "thread:r1", text: "a < b\nok" });
+  const ch = teams("teams", { ...where, clientId: "app", auth: login, allowFrom: [], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} }, { fetch: f });
+  const r = await ch.send({ channel: "teams", target: `${T1}r1`, text: "a < b\nok" });
   assert.equal(r.ok, true);
   const post = calls.find((c) => c.method === "POST" && c.url.includes("/replies"))!;
   assert.match(post.url, /\/teams\/team-1\/channels\/19%3Aabc123%40thread\.tacv2\/messages\/r1\/replies$/);
   assert.deepEqual(JSON.parse(post.body), { body: { contentType: "html", content: "a &lt; b<br>ok" } });
-  assert.equal((await ch.send({ channel: "teams", target: "channel", text: "hello" })).ok, true);
+  assert.equal((await ch.send({ channel: "teams", target: "channel:Agents", text: "hello" })).ok, true);
+  assert.match(calls.filter((c) => c.method === "POST").at(-1)!.url, /\/teams\/team-1\/channels\/19%3Aabc123%40thread\.tacv2\/messages$/);
+  assert.equal((await ch.send({ channel: "teams", target: "channel:nowhere", text: "hello" })).ok, false, "not one of its channels");
+  assert.equal((await ch.send({ channel: "teams", target: "thread:r1", text: "hello" })).ok, false, "a thread without its channel");
   assert.doesNotMatch(calls.find((c) => c.url.endsWith("/token"))!.body, /Chat\.ReadWrite/, "with no private chats it never asks for them");
   assert.equal((await ch.send({ channel: "teams", target: "alice", text: "hi" })).ok, false);
-  assert.equal((await ch.send({ channel: "teams", target: "thread:r1", text: "x", media: "/tmp/a.png" })).ok, false);
+  assert.equal((await ch.send({ channel: "teams", target: `${T1}r1`, text: "x", media: "/tmp/a.png" })).ok, false);
 });
 
 test("private chats, with allowFrom: every new message from people allowed (\"*\": the role's own organization), once; answered in that chat", async () => {
@@ -171,7 +209,7 @@ test("private chats, with allowFrom: every new message from people allowed (\"*\
     "c-group": [dm("g1", BOB, "group chat", "2026-12-02T01:03:00Z")],
   };
   const { f, calls } = fake({ chats: () => chats, chat: (id) => inChat[id] ?? [] });
-  const w = new Watch(f, new Tokens(f, "tenant-1", "app", login), place, { allowFrom: ["*"], groupAllowFrom: ["*"] }, "teams", seen, () => START);
+  const w = new Watch(f, new Tokens(f, "tenant-1", "app", login), where, { allowFrom: ["*"], groupAllowFrom: ["*"] }, "teams", seen, () => START);
   assert.deepEqual(await w.poll(), { say: [], heard: [] }, "a chat whose last message came before the watch is not read");
   assert.ok(!calls.some((c) => c.url.includes("/chats/c-old/")));
 
@@ -189,7 +227,7 @@ test("private chats, with allowFrom: every new message from people allowed (\"*\
   assert.ok(!calls.slice(reads).some((c) => c.url.includes("/chats/c-alice/")), "a chat with no new last message is not read again");
 
   // answering: in the chat the person wrote from; to someone not heard from yet, Graph gives (or starts) the chat first
-  const ch = teams("teams", { ...place, clientId: "app", auth: login, allowFrom: ["*"], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} }, { fetch: f });
+  const ch = teams("teams", { ...where, clientId: "app", auth: login, allowFrom: ["*"], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} }, { fetch: f });
   assert.equal((await ch.send({ channel: "teams", target: "Bob@Example.com", text: "hello" })).ok, true);
   assert.match(calls.filter((c) => c.url.endsWith("/token")).at(-1)!.body, /Chat\.ReadWrite/, "with private chats on, the bridge asks for them");
   const made = calls.find((c) => c.method === "POST" && c.url.endsWith("/chats"))!;
@@ -220,7 +258,7 @@ test("a refresh Microsoft refuses for good is a lapsed sign-in, and the bridge s
   const lapsed = fake({ token: () => answer });
   let paused: (ms: number) => void = () => {};
   const pausedFor = new Promise<number>((r) => { paused = r; });
-  const ch = teams("teams", { ...place, clientId: "app", auth: gone.login, allowFrom: [], groupAllowFrom: ["*"] }, gone.seen, { info() {}, warn() {} },
+  const ch = teams("teams", { ...where, clientId: "app", auth: gone.login, allowFrom: [], groupAllowFrom: ["*"] }, gone.seen, { info() {}, warn() {} },
     { fetch: lapsed.f, wait: (ms) => { paused(ms); return new Promise(() => {}); } });
   await ch.start(() => assert.fail("nothing to hand on"));
   assert.equal(await pausedFor, 60_000, "it waits a minute before trying again");
@@ -239,7 +277,7 @@ test("the device code sign-in: the code said once, pending answers waited out, a
   await assert.rejects(signIn(refused.f, "t", "app", () => {}, { wait: async () => {} }), /AADSTS70000: denied\.$/);
 });
 
-test("hh channels add teams: the place from the link, names in lower case, --group-allow needed; link signs in and checks the channel", async () => {
+test("hh channels add teams: the organization from the link, names in lower case, --group-allow needed; link signs in and names its teams", async () => {
   const dir = tmpDir("hh-teams-add-");
   const cfg = testConfig({ stateDir: join(dir, "state"), workspace: join(dir, "ws"), channels: {} });
   mkdirSync(join(cfg.workspace, "memory", "people"), { recursive: true });
@@ -252,7 +290,7 @@ test("hh channels add teams: the place from the link, names in lower case, --gro
   assert.throws(() => addChannel(cfg, configFile, app, { allow: [], groupAllow: ["not an email"], link: LINK, clientId: "app" }), /sign-in name/);
   const r = addChannel(cfg, configFile, app, { allow: [], groupAllow: ["Alice@Example.com"], ownerId: "Gavin@Example.com", link: LINK, clientId: "app" }, () => "b");
   const own = JSON.parse(readFileSync(bridgeFile(cfg.stateDir, "teams"), "utf8"));
-  assert.deepEqual(own, { ...place, clientId: "app", auth: join(cfg.stateDir, "channels", "teams.auth"), allowFrom: [], groupAllowFrom: ["alice@example.com"] });
+  assert.deepEqual(own, { ...where, clientId: "app", auth: join(cfg.stateDir, "channels", "teams.auth"), allowFrom: [], groupAllowFrom: ["alice@example.com"] });
   assert.match(r.todo.join("\n"), /hh channels link teams/);
   assert.match(r.todo.join("\n"), /hh people approve gavin/, "the owner's new sender id counts only once approved");
   assert.deepEqual(JSON.parse(readFileSync(join(cfg.workspace, "memory", "people", "registry.json"), "utf8")).gavin.senders, ["gavin@example.com"]);
@@ -263,7 +301,7 @@ test("hh channels add teams: the place from the link, names in lower case, --gro
   const { f } = fake();
   const said: string[] = [];
   const done = await linkTeams(cfg.stateDir, "teams", { fetch: f, wait: async () => {}, onCode: (_l, code) => said.push(code) });
-  assert.deepEqual(done, { upn: "frank@example.com", channel: "agents", auth: own.auth });
+  assert.deepEqual(done, { upn: "frank@example.com", teams: ["Team One"], auth: own.auth });
   assert.deepEqual(said, ["ABCD-EFGH"]);
   assert.ok(existsSync(own.auth) && (statSync(own.auth).mode & 0o777) === 0o600);
   const after = await channelCheck({ ...cfg, channels: { teams: { via: "bridge" } } }, "teams", app,

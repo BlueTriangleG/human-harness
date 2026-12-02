@@ -96,7 +96,7 @@ export async function channelsCommand(cfg: Config, argv: string[]): Promise<unkn
     const channel = option(rest, "--name") ?? BRIDGE_APPS.teams!.channel;
     if (rest.length) throw new Error("usage: HH_CONFIG=<the role's config> hh channels link teams [--name <channel>]");
     const r = await linkTeams(cfg.stateDir, channel, { onCode: (link, code) => console.log(`open ${link} and type the code ${code}, then sign in as the role's own Microsoft 365 account (not yours). Waiting…`) });
-    return [`signed in as ${r.upn}; it sees the channel "${r.channel}". The login is in ${r.auth}`, "next:", "  - hh modules install    (the bridge starts; restart hhd after)"].join("\n");
+    return [`signed in as ${r.upn}; it is in ${r.teams.map((x) => `"${x}"`).join(", ")}, and the bridge watches every channel there it can see. The login is in ${r.auth}`, "next:", "  - hh modules install    (the bridge starts; restart hhd after)"].join("\n");
   }
   if (what === "link") {
     const phone = option(rest, "--phone");
