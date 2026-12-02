@@ -16,7 +16,8 @@
 // comes from the console's config, never from the browser, and the channel is the same local one: the owner's approvals do
 // not count from it, as they do not from hh tell.
 import { createHash, timingSafeEqual } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import type { IncomingMessage } from "node:http";
 import { dirname, join } from "node:path";
 import type { Config } from "../config.ts";
@@ -61,6 +62,9 @@ export const oldCookie = (roleId: string): string => `hh_owner_${roleId}=; HttpO
 export const tokenFileOf = (cfg: Pick<Config, "console" | "stateDir">): string =>
   cfg.console?.ownerTokenFile ?? join(cfg.stateDir, "console", "owner.sha256");
 
+/** an owner's own standard account: this file says so (adminAccount) */
+export const OWNER_MARK = join(homedir(), ".config", "hh", "owner-account");
+
 /** the groups whose members administer the machine, by platform */
 const ADMIN_GROUPS: Readonly<Record<string, readonly string[]>> = { darwin: ["admin"], linux: ["sudo", "wheel"] };
 
@@ -69,7 +73,10 @@ const ADMIN_GROUPS: Readonly<Record<string, readonly string[]>> = { darwin: ["ad
  * owner's own account. Not who sits at the screen: a role's own account can be logged in there (signed in at boot, or
  * the owner handing the screen to it), and that does not make it the owner.
  */
-export function adminAccount(groups: readonly number[] = process.getgroups?.() ?? [], etc = "/etc/group", platform: string = process.platform): boolean {
+export function adminAccount(groups: readonly number[] = process.getgroups?.() ?? [], etc = "/etc/group", platform: string = process.platform, mark = OWNER_MARK): boolean {
+  // ponytail: the owner on a standard account (no admin on this Mac) says it is theirs with this file. The role, under the
+  // same account, could make it too: the same trust as an admin owner's account. Upstream should decide this in setup.
+  if (existsSync(mark)) return true;
   const names = ADMIN_GROUPS[platform] ?? [];
   let text: string;
   try { text = readFileSync(etc, "utf8"); } catch { return false; }
