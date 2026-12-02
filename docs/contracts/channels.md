@@ -114,7 +114,7 @@ What each bridge's own file holds, and what it does that the other does not:
 
 | | `bridge/whatsapp/` | `bridge/qq/` | `bridge/teams/` |
 |---|---|---|---|
-| Own file | `auth` (a baileys login directory), `allowFrom`, `groupAllowFrom`, `media?` | `appId`, `appSecret`, `allowFrom`, `groupAllowFrom`, `markdownSupport?` (default on), `media?` | `tenant` (from any channel's link), `clientId` (an Entra app, public client), `auth` (the login file: the refresh token, 0600), `allowFrom`, `groupAllowFrom`, `team?`, `channel?` (keep to that team or channel) |
+| Own file | `auth` (a baileys login directory), `allowFrom`, `groupAllowFrom`, `media?` | `appId`, `appSecret`, `allowFrom`, `groupAllowFrom`, `markdownSupport?` (default on), `media?` | `tenant` (from any channel's link), `clientId` (an Entra app, public client), `auth` (the login file: the refresh token, 0600), `allowFrom`, `groupAllowFrom`, `team?`, `channel?` (keep to that team or channel), `media?` (where images sent to the role are saved) |
 | Who a sender is | the phone number, `+` and digits | the user's openid | the sign-in name (`name@company`), lower case |
 | Targets | a phone number, or a WhatsApp id (`…@g.us` for a group) | `qqbot:c2c:<openid>`, `qqbot:group:<openid>` | `thread:<team id>/<channel id>/<root message id>` (a reply there), `channel:<channel name or id>` (a new post there), a sign-in name (the private chat with them) |
 | Voice in | the audio file's path | the platform's transcript as the text | — (text only, both ways) |
