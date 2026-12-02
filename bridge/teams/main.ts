@@ -54,7 +54,7 @@ export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger
   const f = o.fetch ?? fetch, wait = o.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))), sense = o.sense ?? (async () => {});
   const tokens = new Tokens(f, own.tenant, own.clientId, own.auth, scopesFor(own));
   const watch = new Watch(f, tokens, own, own, name, seenFile);
-  let open = false, running = false;
+  let open = false, running = false, watched = 0;
   return {
     get connected(): boolean { return open; },
     get down(): string | undefined { return tokens.lapsed ? "signed out" : undefined; },
@@ -65,6 +65,7 @@ export function teams(name: string, own: Own, seenFile: string, log: Pick<Logger
           let pause = Math.max(EVERY_MS, watch.watching * PER_CHANNEL_MS);
           try {
             const got = await watch.poll();
+            if (watch.watching !== watched) log.info("watching", { channels: (watched = watch.watching) });
             for (const m of got.say) { onMessage(m); watch.taken(m.messageId); }
             if (got.heard.length) {
               // not taken until hhd has them: hhd down, they are offered again next round (the gate drops a repeat by its id)
