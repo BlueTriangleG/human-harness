@@ -901,14 +901,14 @@ test("midterm: 子事件那行不列被替换、不算数了的；数据里万�
   assert.ok(recent.includes(a) && recent.includes(b), `成环的两件都还看得到：${recent}`);
 });
 
-test("midterm: 三节都在、每行带编号、同一件事只展开一次、不超预算、ada 最近 3 天的原话全在", async () => {
+test("midterm: 三节都在、每行带编号、同一件事只展开一次、不超预算、ada 最近 24 小时的原话全在", async () => {
   const { s, ix, r, ids } = await world();
-  ix.addQuotes([1, 2, 3].map((i) => ({ src: "central" as const, ref: `g${i}`, at: T0 - i * 20 * 3_600_000, who: "ada", channel: "qqbot", text: `ada 的第${i}句原话` })));
+  ix.addQuotes([1, 2, 3].map((i) => ({ src: "central" as const, ref: `g${i}`, at: T0 - i * 5 * 3_600_000, who: "ada", channel: "qqbot", text: `ada 的第${i}句原话` })));
   ix.addQuotes([{ src: "central", ref: "g9", at: T0 - 5 * DAY, who: "ada", channel: "qqbot", text: "五天前的话" }]);
   s.addEntry(en(ids.face, { at: T0 - 2 * 3_600_000, full: "今天把脸又调了一下（完整）", gist: "今天调了脸", title: "调脸", source: ["c:today"] }), "w");
-  const out = renderMidterm(r, { now: T0, tz: "UTC", budget: 14000 });
+  const out = renderMidterm(r, { now: T0, tz: "UTC", budget: 14000, quoteMin: 0 });
   assert.match(out, /用 recall_event 就能展开细想/);
-  for (const h of ["## 今天", "## 最近在发生的事", "## ada 最近 3 天说的话"]) assert.match(out, new RegExp(h));
+  for (const h of ["## 今天", "## 最近在发生的事", "## ada 最近 24 小时说的话"]) assert.match(out, new RegExp(h));
   assert.doesNotMatch(out, /## 人物近况/, "人物近况是她夜里手写的，在账本快照里，这里不自动生成");
   assert.match(out, /今天把脸又调了一下/);
   for (const id of [ids.video, ids.face, ids.ask]) assert.match(out, new RegExp(id));
@@ -1029,7 +1029,7 @@ test("midterm: ada 的原话很多时按新到旧放、放不下的说怎么翻�
   assert.ok(out.length <= 14000);
   assert.doesNotMatch(out, /## 今天/);
   assert.match(out, /ada 的第0句/, "最新的原话在");
-  assert.match(out, /更早的 \d+ 句/);
+  assert.match(out, /更早的：recall/);
   assert.match(out, new RegExp(`${ids.face}`));
   assert.match(out, /还有 \d+ 件/);
 });
@@ -1064,7 +1064,7 @@ test("midterm: 最近喜欢的——按最近一条感受排、字数、溢出�
     const out = render(seed(nRecent, 40));
     assert.ok(out.length <= 14000);
     assert.equal(gq(out), gq(baseOut), `ada 那节句数不变（${nRecent} 件最近的事）`);
-    assert.ok(out.indexOf("## 最近喜欢的") > out.indexOf("## 最近在发生的事") && out.indexOf("## 最近喜欢的") < out.indexOf("## ada 最近 3 天说的话"));
+    assert.ok(out.indexOf("## 最近喜欢的") > out.indexOf("## 最近在发生的事") && out.indexOf("## 最近喜欢的") < out.indexOf("## ada 最近 24 小时说的话"));
     assert.doesNotMatch(recentSec(out), /喜欢的一件/, "喜欢的事不进最近在发生的事");
     assert.match(recentSec(out), /最近的事0/);
   }
@@ -3260,4 +3260,131 @@ test("切换前 P7：recall_event 翻 c:N 跟 #N 一样（整理时出处写的�
   assert.equal(m.recallEvent(`c:${seq}`), m.recallEvent(`#${seq}`));
   assert.match(m.recallEvent(`c:${seq}`), /今晚吃面/);
   assert.match(m.recallEvent("c:999999"), /没有/);
+});
+
+test("midterm 瘦身：没动的事只写还有几件；列几个名字可调；空出来的字不给最近在发生的事补", async () => {
+  const { s, r } = await world();
+  for (let i = 0; i < 40; i++) {
+    const e = s.createEvent(ev({ title: `老摊子${i}号`, status: "ongoing", importance: 2, why: "" }), "w");
+    s.addEntry(en(e.id, { at: T0 - (20 + i) * DAY, source: [`c:old${i}`] }), "w");
+  }
+  const slim = renderMidterm(r, { now: T0, tz: "UTC" });
+  assert.match(slim, /还在进行、最近没动的：……还有 40 件（recall_period 翻）/);
+  assert.doesNotMatch(slim, /老摊子/);
+  const three = renderMidterm(r, { now: T0, tz: "UTC", staleNames: 3 });
+  assert.match(three, /老摊子0号 \S+、老摊子1号 \S+、老摊子2号 \S+……还有 37 件/);
+  const full = renderMidterm(r, { now: T0, tz: "UTC", staleNames: Infinity });
+  assert.ok(full.length > slim.length);
+  const events = (out: string) => out.split("## 最近在发生的事\n\n")[1]!.split("\n还在进行、最近没动的：")[0]!;
+  assert.equal(events(slim), events(full), "没动那行变短，最近在发生的事不跟着多列");
+});
+
+test("midterm 瘦身：主人的原话只看最近 quoteHours 小时（滚动），更早的一句话说怎么翻；窗口里没有也留这一句", async () => {
+  const { ix, r } = await world();
+  const H = 3_600_000;
+  ix.addQuotes([[2, "两小时前的话"], [23, "二十三小时前的话"], [25, "二十五小时前的话"], [40, "四十小时前的话"]].map(([h, t], i) => ({ src: "central" as const, ref: `h${i}`, at: T0 - (h as number) * H, who: "ada", channel: "", text: t as string })));
+  const out = renderMidterm(r, { now: T0, tz: "UTC", quoteMin: 0 });
+  assert.match(out, /## ada 最近 24 小时说的话/);
+  assert.ok(out.includes("两小时前的话") && out.includes("二十三小时前的话"));
+  assert.ok(!out.includes("二十五小时前的话") && !out.includes("四十小时前的话"));
+  assert.ok(out.indexOf("两小时前的话") < out.indexOf("二十三小时前的话"), "新的在前");
+  assert.match(out, /……更早的：recall \["day"/);
+  assert.ok(renderMidterm(r, { now: T0, tz: "UTC", quoteHours: 48, quoteMin: 0 }).includes("四十小时前的话"));
+  const quiet = renderMidterm(r, { now: T0 + 30 * H, tz: "UTC", quoteMin: 0 });
+  assert.match(quiet, /## ada 最近 24 小时说的话（原话，新的在前）\n\n……更早的：recall/);
+  const { r: r0 } = await world();
+  assert.doesNotMatch(renderMidterm(r0, { now: T0, tz: "UTC" }), /最近 24 小时说的话/, "一句原话都没有就不写这一节");
+});
+
+test("midterm 瘦身：主人的原话到 quoteMaxChars 就停，从最新往回取、每句都是整句", async () => {
+  const { ix, r } = await world();
+  ix.addQuotes(Array.from({ length: 30 }, (_, i) => ({ src: "central" as const, ref: `c${i}`, at: T0 - (i + 1) * 600_000, who: "ada", channel: "", text: `第${i}句${"说".repeat(90)}` })));
+  const lines = (o: { quoteMaxChars?: number }) => renderMidterm(r, { now: T0, tz: "UTC", ...o }).split("\n").filter((l) => /^- \d\d-\d\d \d\d:\d\d「/.test(l));
+  const capped = lines({ quoteMaxChars: 1000 });
+  const each = capped[0]!.length + 1;
+  assert.equal(capped.length, Math.floor(1000 / each));
+  capped.forEach((l, i) => { assert.match(l, new RegExp(`第${i}句说+」（q\\d+）$`)); });
+  assert.equal(lines({ quoteMaxChars: 100000 }).length, 30);
+});
+
+test("midterm 瘦身：主人的原话总长恰好 3000 全在，多 1 个字最老的一句整句不要", async () => {
+  const quoteLines = (out: string) => out.split("\n").filter((l) => /^- \d\d-\d\d \d\d:\d\d「/.test(l));
+  const N = 20;
+  const seed = async (textLen: (i: number) => number) => {
+    const { ix, r } = await world();
+    // 先放别人的几句，让主人的原话编号都是两位数（每行的长度只跟字数有关）
+    ix.addQuotes(Array.from({ length: 9 }, (_, i) => ({ src: "central" as const, ref: `o${i}`, at: T0 - 1000, who: "小贝", channel: "", text: `别人的第${i}句` })));
+    ix.addQuotes(Array.from({ length: N }, (_, i) => ({ src: "central" as const, ref: `b${i}`, at: T0 - (i + 1) * 600_000, who: "ada", channel: "", text: "说".repeat(textLen(i)) })));
+    return quoteLines(renderMidterm(r, { now: T0, tz: "UTC", quoteMin: 0 }));
+  };
+  // 量一行除了正文的固定字数，再把每句调到「行长 + 换行」正好 150，20 句正好 3000
+  const overhead = (await seed(() => 100))[0]!.length - 100;
+  const T = 150 - overhead - 1;
+  assert.ok(T > 0 && T <= 300);
+  const at3000 = await seed(() => T);
+  assert.equal(at3000.reduce((n, l) => n + l.length + 1, 0), 3000);
+  assert.equal(at3000.length, N, "恰好 3000：全在");
+  const at3001 = await seed((i) => (i === N - 1 ? T + 1 : T));
+  assert.equal(at3001.length, N - 1, "3001：最老的一句整句不要");
+  assert.ok(at3001.every((l) => l.endsWith("」（q" + l.split("（q")[1]), "每句都是整句"));
+  assert.ok(at3001.every((l) => new RegExp(`「说{${T}}」`).test(l)), "留下的都是原样整句，没有切在中间");
+});
+
+test("midterm 瘦身：保底——窗口里不满 quoteMin 句就往更早补到 quoteMin 句，补的仍受字数上限管", async () => {
+  const H = 3_600_000;
+  const quoteLines = (out: string) => out.split("\n").filter((l) => /^- \d\d-\d\d \d\d:\d\d「/.test(l));
+  const seed = async (inWindow: number, old: number) => {
+    const { ix, r } = await world();
+    ix.addQuotes([
+      ...Array.from({ length: inWindow }, (_, i) => ({ src: "central" as const, ref: `w${i}`, at: T0 - (i + 1) * H, who: "ada", channel: "", text: `窗口里第${i}句` })),
+      ...Array.from({ length: old }, (_, i) => ({ src: "central" as const, ref: `d${i}`, at: T0 - (30 + i) * H, who: "ada", channel: "", text: `更早第${i}句` })),
+    ]);
+    return r;
+  };
+  // 睡得久：窗口里只有 2 句，更早的 20 句补到 15 句，新的在前
+  const r1 = await seed(2, 20);
+  const l1 = quoteLines(renderMidterm(r1, { now: T0, tz: "UTC" }));
+  assert.equal(l1.length, 15);
+  assert.ok(l1[0]!.includes("窗口里第0句") && l1[1]!.includes("窗口里第1句") && l1[2]!.includes("更早第0句") && l1[14]!.includes("更早第12句"));
+  assert.match(renderMidterm(r1, { now: T0, tz: "UTC" }), /不满 15 句就往前补到 15 句/);
+  // 一句都没有：全是更早的，也给 15 句
+  assert.equal(quoteLines(renderMidterm(await seed(0, 20), { now: T0, tz: "UTC" })).length, 15);
+  // 窗口里已经有 15 句以上：不补
+  assert.equal(quoteLines(renderMidterm(await seed(16, 20), { now: T0, tz: "UTC" })).length, 16);
+  // 关掉保底
+  assert.equal(quoteLines(renderMidterm(r1, { now: T0, tz: "UTC", quoteMin: 0 })).length, 2);
+  // 补的也受字数上限：上限只放得下 4 句
+  const each = l1[0]!.length + 1;
+  assert.equal(quoteLines(renderMidterm(r1, { now: T0, tz: "UTC", quoteMaxChars: each * 4 + 5 })).length, 4);
+  // 库里主人的原话总共不到 15 句：有几句给几句
+  assert.equal(quoteLines(renderMidterm(await seed(1, 3), { now: T0, tz: "UTC" })).length, 4);
+});
+
+test("midterm 瘦身：只有附件、没有字的原话不进列表，不占字数，也不算保底的句数；带字的附件照留", async () => {
+  const H = 3_600_000;
+  const { ix, r } = await world();
+  const attach = ["<media:audio>\n[附件: /x/y/a1.ogg]", "<media:image>", "[附件: /x/y/b2.jpg]", "  <media:audio> [附件: /x/y/c3.ogg]  "];
+  ix.addQuotes([
+    ...attach.map((t, i) => ({ src: "central" as const, ref: `a${i}`, at: T0 - (i + 1) * H, who: "ada", channel: "", text: t })),
+    { src: "central" as const, ref: "w1", at: T0 - 5 * H, who: "ada", channel: "", text: "这句有字" },
+    { src: "central" as const, ref: "w2", at: T0 - 6 * H, who: "ada", channel: "", text: "<media:audio> 这条附件旁边有字" },
+    { src: "central" as const, ref: "w3", at: T0 - 40 * H, who: "ada", channel: "", text: "更早有字的一句" },
+    { src: "central" as const, ref: "a9", at: T0 - 41 * H, who: "ada", channel: "", text: "<media:audio>" },
+  ]);
+  const out = renderMidterm(r, { now: T0, tz: "UTC" });
+  const lines = out.split("\n").filter((l) => /^- \d\d-\d\d \d\d:\d\d「/.test(l));
+  assert.equal(lines.length, 3, "三句带字的：窗口里两句、补的更早一句");
+  assert.ok(!/附件|<media:image>/.test(lines.slice(0, 1).join()) && lines[0]!.includes("这句有字") && lines[1]!.includes("这条附件旁边有字") && lines[2]!.includes("更早有字的一句"));
+  assert.doesNotMatch(out, /a1\.ogg|b2\.jpg|c3\.ogg/);
+  // 一句带字的都没有：这一节只剩标题和怎么翻
+  const { ix: ix2, r: r2 } = await world();
+  ix2.addQuotes([{ src: "central" as const, ref: "z", at: T0 - H, who: "ada", channel: "", text: "<media:audio>" }]);
+  const only = renderMidterm(r2, { now: T0, tz: "UTC" });
+  assert.match(only, /（原话，新的在前[^）]*）\n\n……更早的：recall \["day"/);
+});
+
+test("midterm 瘦身：末尾提示是能直接照抄的 recall 写法", async () => {
+  const { ix, r } = await world();
+  ix.addQuotes([{ src: "central" as const, ref: "t", at: T0 - 3_600_000, who: "ada", channel: "", text: "一句话" }]);
+  assert.ok(renderMidterm(r, { now: T0, tz: "UTC" }).includes('……更早的：recall ["day","<日期>","--who","ada"]'));
 });

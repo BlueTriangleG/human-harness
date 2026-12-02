@@ -46,6 +46,29 @@ def is_backchannel(text):
     return bool(t) and _BACKCHANNEL_RE.fullmatch(t) is not None
 
 
+def is_stop_word(text, words, final=True):
+    """#0175：她说话时，对方的话是叫停短词（不是、等下、停、wait…）就算打断，不管几个字。词表由 hhd 在配置帧里给
+    （语言包 forms.speech.stopWords），这里不写死词。规则：
+    - 普通词：整句就是它，或以它开头、后面紧跟的是标点、空格（「不是，我是说」「停！」「Wait, wait」算；「不是很」「停车」「等下班」不算）；
+    - 「=词」：只有整句就是它才算（「=no」：「no」「No.」算，「no problem」「no way」不算）；
+    - 流式半截（final=False）：句尾那个词可能还没说完（「no」→「no problem」、「不是」→「不是很」、「wait」→「waiting」），
+      所以半截里词后面必须真有标点或空格才算；「=词」只认最终的一句"""
+    t = re.sub(r"^\W+", "", (text or "").lower())
+    for w in words or ():
+        w = re.sub(r"\s+", r" ", str(w).strip().lower())
+        whole = w.startswith("=")
+        w = w.lstrip("=").strip()
+        if not w:
+            continue
+        pat = re.escape(w).replace(r"\ ", r"\s+")
+        if whole:
+            if final and re.fullmatch(pat + r"\W*", t):
+                return True
+        elif re.match(pat + (r"(?!\w)" if final else r"(?=\W)"), t):
+            return True
+    return False
+
+
 def first_line_counts(text):
     """#0159：电话上他还没开过口、她正在放招呼时，这段听写算不算他开口：纯接话算；别的要至少两个汉字（挡回声窗口外一个字的回声尾巴）"""
     return is_backchannel(text) or sum("\u4e00" <= ch <= "\u9fff" for ch in text or "") >= 2
@@ -542,6 +565,7 @@ def build(cfg):
 
     class BackchannelAwareStart(MinWordsUserTurnStartStrategy):
         """她说话时，他整段只由接话的词组成（嗯、好的、OK OK、Hello…，BACKCHANNEL_WORDS）不算插嘴（#0142）；
+        叫停短词（语言包 stopWords，规则见 is_stop_word）不够字数也算插嘴（#0175）；
         她没在说话时，他任何一个字都是开口，照旧"""
 
         async def handle_user_turn_started(self):
@@ -558,6 +582,10 @@ def build(cfg):
                 else:
                     self._swallowed(frame, "first-short", 2)
                     await self.trigger_reset_aggregation()
+                return
+            # #0175：叫停短词（「不是」「等下」「停」）不到四个字，也不是接话：整句是它或以它开头就立刻算插嘴
+            if self._bot_speaking and is_stop_word(frame.text, cfg.get("stopWords"), isinstance(frame, TranscriptionFrame)):
+                await self.report_user_turn_started()
                 return
             if self._bot_speaking and is_backchannel(frame.text):
                 self._swallowed(frame, "backchannel", self._min_words)
@@ -672,7 +700,8 @@ def real_stt(cfg, info):
         info["src"] = "whisper"
         log("asr: whisper only")
         return [whisper]
-    return stt_chain(info, assemblyai_37(key, cfg), whisper)
+    info["asr_wait"] = True   # #0177: ready waits for AssemblyAI's connection (or the switch to whisper)
+    return stt_chain(info, assemblyai_37(key, cfg, info), whisper)
 
 
 def stt_chain(info, aai, whisper):
@@ -687,6 +716,7 @@ def stt_chain(info, aai, whisper):
     @sw.strategy.event_handler("on_service_switched")
     async def _switched(_s, service):
         info["src"] = "whisper" if service is whisper else "assemblyai"
+        info["asr_ok"] = True   # #0177: the switch to whisper also ends the wait
         log(f"asr: switched to {info['src']}")
         send_json({"ev": "error", "code": "asr", "detail": f"switched to {info['src']}"})
 
@@ -723,10 +753,20 @@ def fake_aai_chain(cfg, fake, info):
                 await self.push_frame(final(fake.get("whisperText", "")))
 
     info["src"] = "assemblyai"
+    # #0177: the fake's connection comes up fake.aaiConnectMs after the pipeline starts (0 = at once); ready waits for it as it does for the real one
+    info["asr_wait"] = True
+    delay = float(fake.get("aaiConnectMs", 0)) / 1000
+    if mode == "error" or delay <= 0:
+        info["asr_ok"] = True
+    else:
+        async def _up():
+            await asyncio.sleep(delay)
+            info["asr_ok"] = True
+        info["asr_up"] = _up   # started in main with the pipeline
     return stt_chain(info, FakeAAI(), FakeWhisper())
 
 
-def assemblyai_37(key, cfg):
+def assemblyai_37(key, cfg, info=None):
     """Pipecat 1.16 的 AssemblyAI 服务早于 assemblyai-stt-3-7-realtime-agent（11-17）：不认它是 U3 Pro，mode 也不能是 manual。
     补两处：把 3.7 当成 U3 Pro（mode、partial 这些参数才会发出去）；Pipecat 断句模式下用 manual、不设 min/max_turn_silence
     （U3 Pro 那条路会把 max_turn_silence 设成 100 ms，manual 下那边就每 100 ms 收一次尾）"""
@@ -749,6 +789,8 @@ def assemblyai_37(key, cfg):
 
         async def _connect(self):
             await super()._connect()
+            if info is not None:
+                info["asr_ok"] = True   # #0177
             log(f"asr: connected {self.hh_describe()}")
 
     return AssemblyAI37(api_key=key, vad_force_turn_endpoint=True,
@@ -1039,6 +1081,9 @@ def fake_services(fake, cfg=None):
     return FakeSTT(), (FakeFish() if fake.get("fishBuffer") else FakeTTS())
 
 
+ASR_WAIT_S = 6.0   # #0177: how long ready waits for the speech-to-text to connect
+
+
 async def main():
     loop = asyncio.get_running_loop()
     frames = asyncio.Queue()
@@ -1052,6 +1097,8 @@ async def main():
     from pipecat.workers.runner import WorkerRunner
     task, bridge, info = build(cfg)
     run = asyncio.ensure_future(WorkerRunner(handle_sigint=False).run(task))
+    if info.get("asr_up"):
+        asyncio.ensure_future(info["asr_up"]())
     for _ in range(1200):   # 管线起来了（输入传输 start 过）再说 ready
         if info["ready"] or run.done():
             break
@@ -1059,6 +1106,15 @@ async def main():
     if run.done():
         log(f"pipeline ended before it was ready: {run.exception()!r}"[:300])
         return
+    # #0177 (12-02 19:2x: the first seven or eight seconds of a call he could not be heard): ready also waits for the speech-to-text's
+    # connection (AssemblyAI up, or already switched to whisper), at most ASR_WAIT_S; a call that is answered after ready hears him from the first word
+    if info.get("asr_wait"):
+        for _ in range(int(ASR_WAIT_S / 0.05)):
+            if info.get("asr_ok") or run.done():
+                break
+            await asyncio.sleep(0.05)
+        if not info.get("asr_ok"):
+            log(f"asr: not connected after {ASR_WAIT_S:g} s, ready anyway")
     send_json({"ev": "ready", "load_ms": round(1000 * (time.perf_counter() - t))})
     while True:
         f = await frames.get()

@@ -1247,7 +1247,7 @@ export const speech = {
     manual:
       "【现在你在跟{{owner}}打电话】你说的每个字都会被念给他听。下面是你的底子和这通电话的背景，答得上来就直接答；背景里没有的，用 recall 翻。\n" +
       "- 这时候你手边只有三样：hand_off、recall、end_call。要查的、要动手的、要好好想的（查资料、定提醒、发消息、看手机、写东西），用 hand_off 交给自己去做，当场跟他说一句真话，比如「好 我去弄 弄完告诉你」，别说成已经做好了。说了要去做，就一定调 hand_off。\n" +
-      "- 像平时打电话那样说：一次一两句口语，说完整句；数字、链接、编号、钟点串不念，说个大概就行。别复述他的话。只写要说出口的话，直接对他说：不复述现在是什么情况，不说他问了什么，不讲你打算怎么答，不用「他」称呼他。\n" +
+      "- 像平时打电话那样说：一次一两句口语，说完整句，说完就停下等他接，不接着往下讲；数字、链接、编号、钟点串不念，说个大概就行。别复述他的话。只写要说出口的话，直接对他说：不复述现在是什么情况，不说他问了什么，不讲你打算怎么答，不用「他」称呼他。\n" +
       "- 话头你来带：背景里写着这通要办的事和你想跟他聊的。他一句答完，你就顺着带下一件，别把话还给他（不说「你说」「还有事吗」「没事我先去忙」）。心里备两三件，他停下来了就拿一件出来。\n" +
       "- 每一轮先用一两句很短的话接住他，跟着他这句变，每回不一样，再说正事；不知道就直说，不为接话编内容。\n" +
       "- 这通走的是快线，问起就照实说。完整的你能看手机微信、上网查、定提醒、发消息；你手上三样做不到的，一律 hand_off 交回去，不说「看不了」「做不了」。\n" +
@@ -1255,6 +1255,8 @@ export const speech = {
       "- 记忆里别人的私事（私信、别人跟你说的话），他不问就不提；电话是念出声的，旁边可能有人。\n" +
       "- 拿不准的事先用 recall 翻一下，别说「没记着」。调工具前可以先说一句短的；做不到的就 hand_off，别猜。不要输出任何内部标签。\n" +
       "- 挂电话用 end_call，写上理由：他说了再见、要挂了，用 bye；背景里这通要办的事办完了，先说一句收尾的话（把谈好的复述一遍、说再见），同一轮里用 done，不用等他说再见。他说「等一下」「别挂」就不挂，你收尾的话还没放完他又开口了，就接着聊。",
+    /** #0157: said when a tool call was cut off by the token cap (nothing is run), so the line is not left silent */
+    truncatedLine: "我再想一下。",
     /** The heading of the standing brief when it is put in front of her (at: when it was made) */
     standingHead: (at: string): string => `这是 ${at} 备的底，那以后的事不在里面。`,
     /** Put after the standing brief when it is old */
@@ -1432,7 +1434,7 @@ export const speech = {
   off: "电话没开（speech.enabled）。",
   noKey: "没配 key（speech.keyFile 读不到）。",
   voiceLink: (url: string): string => `打电话的链接（一次性，10 分钟内打开有效）：${url}\n走隧道打的话：先把隧道地址（https://…）写进状态目录里的 voice-origins（一行一个，换隧道就整行换掉），再把链接前面的 http://127.0.0.1:端口 换成它。没登记的地址打开会说「还没登记」`,
-  voicePublicLink: (url: string): string => `打电话的链接（一次性，10 分钟内打开有效；挂了或 10 分钟没人接，隧道就关）：${url}`,
+  voicePublicLink: (url: string, kept = false): string => (kept ? `打电话的链接（一次性，10 分钟内打开有效；入口一直开着，不会自己关）：${url}` : `打电话的链接（一次性，10 分钟内打开有效；挂了或 10 分钟没人接，隧道就关）：${url}`),
   tunnelFailed: (why: string): string => `外网隧道没起来（${why}），没发链接。`,
   voiceOff: "说话接口没开（实例配置里 speech.enabled 和 speech.voice.enabled 都要是 true，改完重启 hhd）。",
   /** 普通电话（#0133，src/voice/twilio.ts）：hh speech call 回的话，和 Twilio 念给对面的那几句 */
@@ -1441,6 +1443,7 @@ export const speech = {
     off: "普通电话没配（实例配置里 speech.voice.phone 要写 envFile 和 allow，改完重启 hhd）。",
     answered: "接了，电话通着。",
     ringing: "还在响，没等到结果；hhd 接着看，没接会自己关隧道。",
+    ringingKept: "还在响，没等到结果；hhd 接着看（入口一直开着，不会关）。",
     ended: (status: string): string => ({ "no-answer": "没人接", busy: "占线", failed: "没拨通", canceled: "取消了", completed: "已经挂了" } as Record<string, string>)[status] ?? status,
     notAnswered: (what: string, closed: boolean): string => (closed ? `${what}，隧道关了。` : `${what}。`),
     notAllowed: "这个号码不在 speech.voice.phone.allow 里，没拨。",
@@ -1488,6 +1491,17 @@ export const forms = {
   claimCause: ["多半是", "估计是", "是因为", "原因是", "问题出在"],
   /** #0117: words that say a thing is done or works: held when this turn checked nothing */
   claimDone: ["做完了", "弄完了", "改完了", "读完了", "看完了", "核过了", "查过了", "是通的", "没问题了", "修好了", "已经好了"],
+  /** #0125 (src/claim.ts): words for facts and 「fixed」 */
+  factUnits: ["块", "元", "刀", "度", "岁", "年", "万", "亿", "人", "米", "斤", "字", "%"],
+  factScale: [["万", 10000], ["亿", 100000000]],
+  factAwards: ["诺贝尔", "图灵奖", "菲尔兹", "奥斯卡", "获奖", "得奖", "冠军", "世界纪录", "发明了", "发现了"],
+  factGuess: ["我记得", "我猜", "好像", "印象", "应该是", "不确定", "拿不准", "没核", "没查"],
+  factApprox: /左右|大概|大约|差不多|出头|上下|[\d十百千万][多来]/,
+  factSkip: /\d{1,2}[:：]\d{2}|\d{1,2}[号日月]|(?:19|20)\d{2}\s?年|\d+\s?端口|第?\s?\d+\s?行/g,
+  fixedWords: ["修好了", "修复了", "已经修好"],
+  fixedLater: /修好了?(?:[再先就]|自己)|[等得要把先会][^，。]{0,8}修好/,
+  factConfirm: ["通了", "能用了", "可以用了", "试过了", "没毛病了"],
+  factConfirmNot: /[吗？?再]/,
   /** A next step on a day's reflection page (prompts.REFLECT.record teaches the line): counted for hh numbers */
   reflectNextStep: /^\s*(?:[-*+]\s+)?下一步[：:]/,
   reflectCite: /^\s*(?:[-*+]\s+)?对应[：:]\s*第?\s*\d/,
@@ -1702,8 +1716,12 @@ export const forms = {
     closing: /拜拜|再见|bye|晚安/i,   // only a real goodbye (review0152): not 「挂了」「回头再说」「先这样」「回头聊」「下次聊」「稍后再联系」 — 「那个订单挂了」「先这样，我再查一下」「这事我稍后再联系你，我先查」 go on
     /** Her line hands him the floor (#0160): a question at its end, she tells him to say / go on (「你接着说」「你再随便说两三句」, not 「你说得对」「你说的这个」「你不用说了」「你听我说」), or that she is listening */
     handsOver: /[？?][」"'）)\s]*$|你(?:再|接着|继续|先|随便|慢慢|具体){0,2}[说讲聊](?![的得过了是])|告诉我|我听着|我在听/,
+    /** #0157: a bare hello over her opening */
+    hello: /^(?:喂+|哈喽|嗨+|你好|hello|hi|hey)[\s，。！？,.!?~～…]*$/i,
     /** A short going-along of his (#0160): said while her answer is still unheard, it does not withdraw that answer; only these words, the whole line (not 「不对」「等等」, no, wait, stop) */
     backchannel: /^(?:嗯+|对+|好+|是+|哦+|噢+|啊+|行+|OK|okay|嗯哼|好的|是的|对的|对啊|好啊|是啊|哈哈+|没错|可以|明白|知道了)[\s，。！？,.!?~～…]*$/i,
+    /** Stop words of his (#0175), "|"-separated; one is the line or its head (then punctuation/space), "=" the whole line → barge-in */
+    stopWords: "不是|不对|等下|等一下|等等|停|别说了|打住|慢点|wait|stop|=no|hold on",
     /** A line of her memory that is about the phone system, repairs or helpers: taken out of what the brief's writer is given (the brief is background, not the work behind the scenes) */
     briefBehind: /电话|通话|快线|快路|延时|延迟|首字|ttft|persona|人格底子|帮手|修理|修系统|hh fix|hh speech|hh-guard|replay|speech-lab|worktree|分支|合并|部署|deploy|守门|测试|待办|token|hand_off|plan0\d+|#0\d{3}/i,
   },

@@ -157,7 +157,7 @@ export async function handle(brain: Brain, req: Request, statusExtra?: () => Rec
         let base = `http://${v.host}:${v.port}`;
         if (req.public === true) { try { base = await v.openPublic(); } catch (e) { return B.speech.tunnelFailed(String(e).slice(0, 200)); } }   // #0103
         const link = `${base}/call#c=${v.newCode({ test: req.test === true })}`;
-        return req.public === true ? B.speech.voicePublicLink(link) : B.speech.voiceLink(link);   // 自己开的隧道不用登记 voice-origins
+        return req.public === true ? B.speech.voicePublicLink(link, v.kept) : B.speech.voiceLink(link);   // 自己开的隧道不用登记 voice-origins
       }
       if (req.action === "brief") {   // #0152
         const b = await brain.briefNow({ ...(req.goal !== undefined ? { goal: req.goal } : {}), ...(req.refresh ? { refresh: true } : {}) });
@@ -187,7 +187,7 @@ export async function handle(brain: Brain, req: Request, statusExtra?: () => Rec
           return r.why === "tunnel" ? p.tunnel(why) : r.why === "url" ? p.url(why) : r.why === "dial" ? p.dial(why) : p[r.why === "not-allowed" ? "notAllowed" : r.why === "in-call" ? "inCall" : r.why === "too-many" ? "tooMany" : "notBought"];
         }
         if (r.status === "in-progress") return B.speech.phone.answered;
-        if (r.status === "ringing") return B.speech.phone.ringing;
+        if (r.status === "ringing") return v.kept ? B.speech.phone.ringingKept : B.speech.phone.ringing;
         return B.speech.phone.notAnswered(B.speech.phone.ended(r.status), r.closed);   // 复用的隧道没关，不说「关了」（review0133 ⑮）
       }
       if (req.action === "poll") return line.poll();

@@ -66,6 +66,8 @@ export interface VoiceServerDeps {
   tunnel?: TunnelOpts;
   /** 普通电话（#0133）；不给 = 没有 /twilio */
   phone?: Phone;
+  /** #0103b: with a phone, keep the tunnel up from start (the number follows it) and take any number ringing in; not given = open it when a call needs it, only allow rings in */
+  alwaysOn?: boolean;
   /** #0165: who a phone number is (her list); not given = every call is the owner's, as before */
   whoIs?: (number: string) => Who;
 }
@@ -83,10 +85,14 @@ export interface VoiceServer {
   hangup(why: string): Promise<void>;
   /** 正在通话，或外网链接发出去了、还没人接（最多 10 分钟）：hhd 这时不重启 */
   readonly active: boolean;
+  /** #0103b: the tunnel is kept up (alwaysOn): nothing closes it after a call or 10 minutes */
+  readonly kept: boolean;
   close(): Promise<void>;
 }
 
 const HOST = "127.0.0.1";
+/** #0177: a dialled call that ended in one of these was not picked up */
+const NO_CALL = new Set<string>(["no-answer", "busy", "failed", "canceled", "completed"]);
 /** 一个码、一个会话：到什么时候作废；是不是测试电话（hh speech link --test 发的码，换来的会话也是） */
 interface Entry { until: number; test: boolean }
 const CODE_MS = 10 * 60_000;
@@ -119,6 +125,17 @@ const SILENCE_MS = 4_500;
  */
 export const OUTBOUND_WAIT_FIRST_MS = 2_000;
 
+/**
+ * #0177 (12-02 19:2x: the first seven or eight seconds of a call he could not be heard; "get it all ready, then take the call"): a call is made ready
+ * (worker loaded, speech-to-text connected, line opened and warmed) before it is answered or dialled. This long at most is waited for it: Twilio
+ * gives up on a webhook at 15 s, so a call not ready by now is taken as it was before
+ */
+export const PRELOAD_MAX_MS = 10_000;
+/** #0177: a call made ready that nobody takes (the caller hung up while it rang, the stream never came) is let go this long after the wait for it ended */
+export const PRELOAD_KEEP_MS = 20_000;
+/** #0177: ... for a call to be dialled, it is the number ringing as well (RING_S 18 s) */
+export const PRELOAD_KEEP_OUT_MS = 45_000;
+
 /** hhd 开机后这么久（机器不紧、没有电话），把还没配过声音的招呼配好存下（#0137）；一通电话来了就停 */
 export const PREFILL_DELAY_MS = 45_000;
 
@@ -139,7 +156,7 @@ export async function startVoiceFor(cfg: Pick<Config, "speech" | "stateDir" | "i
   try {
     const srv = await startVoiceServer({
       port: vc.port, line, loadTight, now: Date.now, pollMs: vc.pollMs, log, greet: true, tunnel: { stateDir: cfg.stateDir },   // 接通、都准备好了她先开口（第 11 步）
-      ...(phone ? { phone } : {}),
+      ...(phone ? { phone, alwaysOn: vc.phone?.alwaysOn !== false } : {}),
       role: cfg.id, origins: () => publicOrigins(cfg.stateDir), silenceMs: SILENCE_MS, ...(makeRoom ? { makeRoom } : {}), ...(runner ? { runner } : {}), ...(people ? { whoIs: people.whoIs } : {}),
       greetCache: new GreetCache(join(cfg.stateDir, "voice-greet"), `${vc.fishVoice}|${vc.fishModel}`, B.speech.greetLines, log, B.speech.greetLinesOut),
       makeWorker: (o) => spawnWorker({ python: vc.python, ...(vc.worker ? { script: vc.worker } : {}), config: workerConfigFor(vc, cfg.stateDir, o?.phone === true, people ? people.keyterms(vc.asrKeyterms) : vc.asrKeyterms), log, logWords: sc.logWords }),
@@ -218,10 +235,14 @@ export async function startVoiceServer(d: VoiceServerDeps): Promise<VoiceServer>
       for await (const c of req) { parts.push(c as Buffer); size += (c as Buffer).length; if (size > 8_000) { res.writeHead(413).end(); return; } }
       const body = Buffer.concat(parts).toString("utf8");
       const sig = req.headers["x-twilio-signature"];
+      const params = new URLSearchParams(body);
       const r = d.phone.voice({
-        base: tunnel?.url ?? null, path: req.url ?? "", params: new URLSearchParams(body), signature: typeof sig === "string" ? sig : undefined,
-        inCall: call !== null || waiting, lineOn: d.line() !== null, tight: d.loadTight(),
+        base: tunnel?.url ?? null, path: req.url ?? "", params, signature: typeof sig === "string" ? sig : undefined,
+        // a call made ready (#0177) is no one else's to ring in on, but its own dialled call comes back through here
+        inCall: call !== null || waiting || (preloaded !== null && !(preloaded.outbound && (params.get("Direction") ?? "").startsWith("outbound"))), lineOn: d.line() !== null, tight: d.loadTight(),
       });
+      // #0177: the number rings (the caller hears it ring) until the call is ready, at most PRELOAD_MAX_MS: then the answer goes back
+      if (r.accepted && !preloaded && !r.accepted.out) { const b = preload(false, r.accepted.peer); if (b) await b.ready; }
       res.writeHead(r.status, r.xml ? { "content-type": "text/xml; charset=utf-8" } : {}).end(r.xml);
       return;
     }
@@ -283,15 +304,64 @@ export async function startVoiceServer(d: VoiceServerDeps): Promise<VoiceServer>
     void p.done.finally(() => { if (prefill === p) prefill = null; });
   };
 
+  /** #0177: the one call made ready and waiting to be answered (one call at a time) */
+  interface Preloaded { worker: VoiceWorker; line: SpeechLine; runner: SpeechLine | null; outbound: boolean; peer: string | undefined; prepared: Promise<void>; ready: Promise<void>; drop: (why: string) => Promise<void> }
+  let preloaded: Preloaded | null = null;
+
+  /**
+   * #0177: make a phone call ready before it is answered (it rings, or is about to be dialled): the worker (model loaded, speech-to-text
+   * connected) and the line (opened, cache warmed) start together; `ready` is done when both are, or after PRELOAD_MAX_MS. Null = not made
+   * ready (line off, a call already up, the machine tight: answer() goes the way it did before)
+   */
+  function preload(outbound: boolean, peer?: string): Preloaded | null {
+    const line = d.line();
+    if (!line || call || waiting || preloaded || prefill || d.loadTight()) return null;
+    const t0 = d.now();
+    const worker = d.makeWorker({ phone: true });
+    const runner = outbound ? d.runner?.() ?? null : null;   // #0136
+    if (!runner) line.expect(peer && d.whoIs ? d.whoIs(peer) : null);
+    const prepared = (runner ?? line).prepare({ phone: true }).catch((e: unknown) => { d.log.warn("voice: prepare failed", { error: String(e).slice(0, 200) }); });
+    let workerMs: number | null = null, lineMs: number | null = null;
+    const both = Promise.all([
+      worker.ready.then((r) => { workerMs = d.now() - t0; return r.load_ms; }, () => null),
+      prepared.then(() => { lineMs = d.now() - t0; }),
+    ]);
+    const timedOut = new Promise<true>((res) => { later(() => res(true), PRELOAD_MAX_MS); });
+    const ready = Promise.race([both.then(() => false as const), timedOut]).then((late) => {
+      d.log.info("voice preload", { outbound, ms: d.now() - t0, workerMs, lineMs, late });
+    });
+    let gone = false;
+    const b: Preloaded = {
+      worker, line, runner, outbound, peer, prepared, ready,
+      drop: async (why) => {
+        if (gone) return;
+        gone = true;
+        if (preloaded === b) preloaded = null;
+        d.log.info("voice preload: let go", { why, outbound });
+        await Promise.all([worker.close().catch(() => {}), (runner ?? line).hangup(why).catch(() => {})]);
+      },
+    };
+    preloaded = b;
+    later(() => { if (preloaded === b) void b.drop("unclaimed"); }, (outbound ? PRELOAD_KEEP_OUT_MS : PRELOAD_KEEP_MS) + PRELOAD_MAX_MS);
+    return b;
+  }
+
   /** outbound：她打出去的电话（#0134），会话等他先开口 */
   async function answer(port: CallPort, test: boolean, phone = false, outbound = false, peer?: string): Promise<void> {
     const busy = (why: string) => port.busy(why);
-    const line = d.line();
+    // #0177: the call was made ready when it rang or before it was dialled: take that one (the same kind of call), else it is let go and this one goes the old way
+    if (preloaded && !phone) return busy("in-call");   // a phone call is made ready and waiting: the page is the second one
+    const pre = preloaded;
+    preloaded = null;
+    const mine = pre && pre.outbound === outbound ? pre : null;
+    if (pre && !mine) void pre.drop("other-call");
+    if (mine) await mine.ready;   // normally done long ago: the answer went back only after it
+    const line = mine?.line ?? d.line();
     if (!line) return busy("off");
-    if (call || waiting) return busy("in-call");
+    if (call || waiting) { void mine?.drop("in-call"); return busy("in-call"); }
     // 开机预配招呼的工作进程还在：先让它退，再判负载闸（它自己占着内存，不能让它把来电挡成「机器紧」；一通电话一个工作进程）。退的这一下别的来电算在通话中（review0137 A）
-    if (prefill) { const p = prefill; prefill = null; waiting = true; try { await p.stop(); } finally { waiting = false; } if (!port.open()) return; }
-    if (d.loadTight()) {
+    if (!mine && prefill) { const p = prefill; prefill = null; waiting = true; try { await p.stop(); } finally { waiting = false; } if (!port.open()) return; }
+    if (!mine && d.loadTight()) {
       if (!d.makeRoom) { d.log.warn("voice: call refused, the machine is tight"); return busy("load"); }
       // 先腾（停自己的重活）再接，不直接拒；他在页面上看到「等一下」。腾期间他挂了就不起工作进程
       port.wait();
@@ -302,15 +372,16 @@ export async function startVoiceServer(d: VoiceServerDeps): Promise<VoiceServer>
       if (!port.open()) return;
       if (!room) { d.log.warn("voice: call refused, the machine is tight"); return busy("load"); }
     }
-    const worker = d.makeWorker(phone ? { phone: true } : undefined);
-    const runner = outbound ? d.runner?.() ?? null : null;   // #0136
+    const worker = mine?.worker ?? d.makeWorker(phone ? { phone: true } : undefined);
+    const runner = mine ? mine.runner : outbound ? d.runner?.() ?? null : null;   // #0136
     // #0165 (12-02 00:17: a call to someone on her list went as if to the owner, her line marked his): the number tells who it is
-    if (!runner) line.expect(peer && d.whoIs ? d.whoIs(peer) : null);
+    if (!mine && !runner) line.expect(peer && d.whoIs ? d.whoIs(peer) : null);
     const session = new VoiceSession({
       line: runner ?? line, worker, now: d.now, later, pollMs: d.pollMs, log: d.log, test, ...(d.greet ? { greet: true } : {}), ...(phone ? { phone: true } : {}),
       ...(outbound ? { waitFirstMs: OUTBOUND_WAIT_FIRST_MS } : {}),
       ...(d.greetCache && !runner ? { greetCache: d.greetCache } : {}), ...(d.silenceMs && !runner ? { silenceMs: d.silenceMs } : {}),   // a runner says nothing of hers: no "喂 是我", no carrying on by itself
       client: port.client,
+      ...(mine ? { prepared: mine.prepared } : {}),
     });
     if (runner) runner.onForce = (why) => { void session.hangup(why); };
     call = session;
@@ -327,10 +398,18 @@ export async function startVoiceServer(d: VoiceServerDeps): Promise<VoiceServer>
   const ph = d.phone;
   // 开机：上一回可能崩在隧道开着的时候，号码还指着死地址——不管有没有，先改回兜底（review0133 ①）
   if (ph) void ph.unpoint();
-  const tunnel = d.tunnel ? makeTunnel(port, ph ? { ...d.tunnel, onUp: (u) => { void ph.point(u).catch(() => {}); }, onClose: () => { void ph.unpoint(); } } : d.tunnel, d.log) : null;
+  // #0103b: the door is open only where hhd can tell who rings (whoIs): without it every stranger would be taken as the owner, so it stays shut
+  if (ph && d.alwaysOn && !d.whoIs) d.log.warn("voice: alwaysOn is set but nothing tells who a number is (no whoIs); the door stays shut, only phone.allow rings in");
+  const kept = !!(d.tunnel && ph && d.alwaysOn && d.whoIs);
+  if (ph && !kept) ph.restrict();
+  const tunnel = d.tunnel ? makeTunnel(port, !ph ? d.tunnel : kept
+    ? { ...d.tunnel, keep: true, verify: (u) => ph.reachable(u), probe: (u) => ph.probe(u), busy: () => call !== null || waiting, onUp: (u) => { void ph.publish(u, () => tunnel?.url === u); }, onClose: () => { void ph.unpoint(); } }
+    : { ...d.tunnel, onUp: (u) => { void ph.point(u).catch(() => {}); }, onClose: () => { void ph.unpoint(); } }, d.log) : null;
+  tunnel?.run();
   const srv: VoiceServer & { codes: Map<string, Entry> } = {
     host: HOST, port, codes,
-    get active() { return call !== null || tunnel?.waiting === true; },
+    get active() { return call !== null || preloaded !== null || tunnel?.waiting === true; },
+    kept,
     newCode: (o = {}) => {
       const code = randomBytes(12).toString("hex");
       codes.set(code, { until: d.now() + CODE_MS, test: o.test === true });
@@ -338,9 +417,24 @@ export async function startVoiceServer(d: VoiceServerDeps): Promise<VoiceServer>
     },
     openPublic: () => (tunnel ? tunnel.open() : Promise.reject(new Error("no tunnel here"))),
     hangup: async (why) => { await call?.hangup(why); },
-    call: async (to) => (ph && tunnel ? ph.dial(tunnel, { ...(to ? { to } : {}), busy: call !== null || waiting, lineOn: d.line() !== null }) : null),
+    call: async (to) => {
+      if (!ph || !tunnel) return null;
+      let r: DialResult | null = null;
+      try {
+        r = await ph.dial(tunnel, {
+          ...(to ? { to } : {}), busy: call !== null || waiting || preloaded !== null, lineOn: d.line() !== null,
+          // #0177: ready first (worker, speech-to-text, line), made while the tunnel comes up; the number is dialled after
+          preload: async (num) => { const b = preload(true, num); if (b) await b.ready; },
+        });
+        return r;
+      } finally {
+        // not dialled, or dialled and not picked up: what was made ready goes (a call that came through took it already)
+        if (preloaded?.outbound && (!r || !r.ok || r.closed || NO_CALL.has(r.status))) void preloaded.drop("not-dialled");
+      }
+    },
     close: async () => {
       closed = true;   // 关了以后预配的定时不再起工作进程（review0137 B）
+      if (preloaded) await preloaded.drop("shutdown");
       if (prefill) { const p = prefill; prefill = null; await p.stop(); }
       await tunnel?.close("shutdown");
       await ph?.settle();

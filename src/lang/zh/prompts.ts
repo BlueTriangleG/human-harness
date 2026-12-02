@@ -345,8 +345,15 @@ export const HANDOVER_CHECK = "这条还没发出去：这是要交给 {{owner}}
 export const finalReplyHeld = (who: string, secs: number, said: string, notes: string): string =>
   `刚才这一轮最后写给 ${who} 的话还没发出去：里面有句子碰上了笔记里标了拦词的重要教训。照着下面几条核一遍，再把改过的版本直接写在这一轮最后的回复里给 ${who}（核过没问题就原样再写一遍；这一轮不会再拦）。${secs} 秒内没有新的回复，原话会照发出去。\n没发出去的原话：\n${said}\n${notes}`;
 
+const quoted = (ws: readonly string[]): string => ws.map((w) => `「${w}」`).join("");
 export const claimNote = (h: ClaimHit, lessons: string): string =>
-  `你说了${h.words.map((w) => `「${w}」`).join("")}，这一轮${h.who ? `（从 ${h.who} 那条起）` : ""}${h.checks.length ? `只查过：\n${h.checks.map((c) => `- ${c}`).join("\n")}\n够撑住吗？不够再查，或写拿不准。` : "没查过。查一下，或写拿不准。"}${lessons && `\n${lessons}`}`;
+  `${[
+    h.words.length ? `你说了${quoted(h.words)}，这一轮${h.who ? `（从 ${h.who} 那条起）` : ""}${h.checks.length ? `只查过：\n${h.checks.map((c) => `- ${c}`).join("\n")}\n够撑住吗？不够再查，或写拿不准。` : "没查过。查一下，或写拿不准。"}` : "",
+    h.facts?.length ? `${quoted(h.facts)}这几小时查过的里没有。去查，或写「我记得…」。` : "",
+    h.fixed ? "他没试过，别说「修好了」，写「合进去了，等你试」。" : "",
+  ].filter(Boolean).join("\n")}${lessons && `\n${lessons}`}`;
+/** #0125：照发了，下次工具调用后或叫醒时说 */
+export const factHint = (who: string, facts: readonly string[]): string => `刚发给 ${who} 的话里${quoted(facts)}这几小时查过的里没有。记错了就更正。`;
 export const claimHeld = (h: ClaimHit, lessons: string): string => `这条还没发出去：${claimNote(h, lessons)}\n要照这么说，十分钟内原样再发一次就会发出去。`;
 export const finalClaimHeld = (who: string, secs: number, said: string, note: string): string =>
   `最后写给 ${who} 的话还没发出去：${note}\n查完把改过的写在这一轮最后的回复里（没问题就原样再写）；${secs} 秒内没有新回复，原话照发。\n原话：\n${said}`;

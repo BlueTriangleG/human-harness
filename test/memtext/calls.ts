@@ -271,11 +271,12 @@ add("render events: no events", () => re([]));
 // ---------- events/midterm.ts：renderMidterm ----------
 
 /** 往新的事件库里种一个场景再渲染中期视图；now 默认 EV_NOW（09:00），时区显式，budget 不写 = 默认 */
-const mt = (seed: (w: EvWorld) => void, o: { now?: number; tz?: string; budget?: number } = {}): string => {
+const mt = (seed: (w: EvWorld) => void, o: { now?: number; tz?: string; budget?: number; staleNames?: number; quoteMin?: number } = {}): string => {
   const now = o.now ?? EV_NOW;
   return inEvents((w) => {
     seed(w);
-    return renderMidterm(w.r, { now, tz: o.tz ?? TZ, budget: o.budget });
+    // 没动的事的名字：这张清单里的老调用照旧列满（Infinity）；只写「还有 N 件」的新默认由下面单独两条钉
+    return renderMidterm(w.r, { now, tz: o.tz ?? TZ, budget: o.budget, staleNames: o.staleNames ?? Infinity, quoteMin: o.quoteMin ?? 0 });
   }, now);
 };
 
@@ -288,6 +289,8 @@ add("midterm: recent events, a big one with its children folded in, links and pe
 add("midterm: more recent events than fit list the rest by title", () => mt((w) => seedCrowd(w, 46)));
 add("midterm: a short stale line", () => mt((w) => seedStale(w, 5)));
 add("midterm: a stale line over 600 characters counts the rest", () => mt((w) => seedStale(w, 26)));
+add("midterm: the stale line by default lists no names, only how many", () => mt((w) => seedStale(w, 26), { staleNames: 0 }));
+add("midterm: the stale line lists as many names as asked and counts the rest", () => mt((w) => seedStale(w, 26), { staleNames: 3 }));
 
 add("midterm: likes that all fit as lines", () => mt((w) => { seedStale(w, 18); seedLikes(w, 2, 0); }));
 add("midterm: likes overflow into names and the names are cut", () => mt((w) => { seedStale(w, 18); seedLikes(w, 7, 0); }));
@@ -297,6 +300,7 @@ add("midterm: dislikes only", () => mt((w) => { seedStale(w, 18); seedLikes(w, 0
 add("midterm: dislikes only, more than fit", () => mt((w) => { seedStale(w, 18); seedLikes(w, 0, 12); }));
 
 add("midterm: the owner's quotes, one over 300 characters, one in capitals, others' and old ones left out", () => mt(seedOwnerQuotes));
+add("midterm: the owner's quotes padded back past the window up to the floor, newest first", () => mt(seedOwnerQuotes, { quoteMin: 15 }));
 add("midterm: the owner's quotes, more than fit, with how to turn the pages", () => mt((w) => seedManyOwnerQuotes(w, 7), { budget: 1500 }));
 add("midterm: everything at once", () => mt(seedFull));
 add("midterm: a tight budget cuts every section", () => mt(seedFull, { budget: 1800 }));

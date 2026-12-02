@@ -29,7 +29,7 @@ import { buildPrefix, runtimeFactsOf } from "./persona/persona.ts";
 import type { Persona } from "./persona/persona.ts";
 import { People, replyTarget, relationOf, relationTag, personOfTarget, targetKey } from "./persona/people.ts";
 import type { AliasKey, Person } from "./persona/people.ts";
-import { findClaim, ResendGate, type ClaimHit } from "./claim.ts";
+import { findClaim, ResendGate, wxSendsOf, type Audience, type ClaimHit } from "./claim.ts";
 import { Claims } from "./basal/claims.ts";
 import { Thalamus, Schedule, scriptNames, mentionsScript } from "./thalamus/router.ts";
 import type { ScheduleItem } from "./thalamus/router.ts";
@@ -114,7 +114,7 @@ import type { Modules } from "./modules/load.ts";
 import { LAYOUT } from "./persona/layout.ts";
 import { SpeechLine, speechDriver, readKey } from "./speech/line.ts";
 import type { Who } from "./speech/line.ts";
-import { FAST_REASONS, assembleFast, briefFor, briefSource, isRecipe, readPersona, readStanding, writeBrief, writeLastBrief, writeStanding } from "./speech/phone.ts";
+import { FAST_REASONS, assembleFast, e164, briefFor, briefSource, isRecipe, readPersona, readStanding, writeBrief, writeLastBrief, writeStanding } from "./speech/phone.ts";
 import type { Recipe } from "./speech/phone.ts";
 import { defaultClient } from "./kernel/fast.ts";
 import type { FastClient } from "./kernel/fast.ts";
@@ -497,6 +497,8 @@ export class Brain {
   /** the phone line (#0099): only with speech.enabled */
   private readonly speech: SpeechLine | null;
   private readonly speechDriver: KernelDriver | undefined;
+  /** #0157: the fast line's own driver (a smaller max_tokens) */
+  private readonly fastDriver: KernelDriver | undefined;
   private readonly briefClient: (() => FastClient) | undefined;
   readonly browser: Chrome | undefined;
   private readonly bubbleGapMs: () => number;
@@ -625,6 +627,7 @@ export class Brain {
     };
     this.speech = speechCfg(deps.cfg).enabled ? this.makeSpeech() : null;
     this.speechDriver = this.speech ? deps.speechDriver ?? speechDriver(() => speechCfg(this.cfg)) : undefined;
+    this.fastDriver = this.speech ? deps.speechDriver ?? speechDriver(() => speechCfg(this.cfg), undefined, true) : undefined;
     this.briefClient = this.speech ? deps.briefClient ?? (() => defaultClient(() => readKey(speechCfg(this.cfg).keyFile))) : undefined;
     this.browser = deps.browser;
     this.bubbleGapMs = deps.bubbleGapMs ?? (() => 700 + Math.random() * 900);   // 像人打字一样隔一下
@@ -923,7 +926,7 @@ export class Brain {
         ...(spec.role === "speech" ? { spokenCount: () => this.speech?.spokenCount() ?? 0 } : {}),
         now: this.now,
         onEvent: (r, ev) => this.onRegionEvent(r, ev),
-        ...(spec.role === "main" ? { afterToolNote: () => [this.mainNudge(), this.unreadNudge(spec.id), this.midwork(spec.id), this.takeRecognized(spec.id)].filter(Boolean).join("\n") || undefined }
+        ...(spec.role === "main" ? { afterToolNote: () => [this.mainNudge(), this.unreadNudge(spec.id), this.midwork(spec.id), this.takeRecognized(spec.id), this.takeFactHints()].filter(Boolean).join("\n") || undefined }
           : spec.role === "side" ? { afterToolNote: () => [this.unreadNudge(spec.id), this.midwork(spec.id), this.takeRecognized(spec.id)].filter(Boolean).join("\n") || undefined } : {}),
         guard: (tool: string, input: unknown) => {
           // 她翻开了哪页笔记：只记录、不拦；记录出任何错都不能影响下面的把关。
@@ -931,7 +934,7 @@ export class Brain {
           if (spec.role !== "hippocampus") {
             try { this.learning?.notes.observeTool(spec.id, tool, input); } catch { /* 记录失败不影响把关 */ }
           }
-          return this.retiredFileGuard(tool, input, spec.role) ?? (spec.role === "hippocampus" ? this.organizerGuard(tool, input) : undefined);
+          return this.retiredFileGuard(tool, input, spec.role) ?? (spec.role === "hippocampus" ? this.organizerGuard(tool, input) : undefined) ?? (spec.role === "main" ? this.wxFactGuard(tool, input) : undefined);
         },
         log: this.log.child("region"),
       });
@@ -1665,11 +1668,12 @@ export class Brain {
    */
   private takeWakeHint(replyTo?: Inbound["replyTo"]): { text: string; release: () => void } {
     const taken = this.wakeHint;
-    if (!taken.misses.length && !taken.words.length) return { text: "", release: () => {} };
+    const facts = this.takeFactHints();
+    if (!taken.misses.length && !taken.words.length) return { text: facts, release: () => {} };
     this.wakeHint = { misses: [], words: [] };
     const here = replyTo ? targetKey(replyTo.target) : null;
     const line = (m: ReplyMiss): string => (m.key === here ? P.replyNotAllSentHere(m.who, m) : P.replyNotAllSentElsewhere(m));
-    const text = [...taken.misses.map(line), ...(taken.words.length ? [P.wordsUsedHint(taken.words)] : [])].join("\n");
+    const text = [...taken.misses.map(line), ...(taken.words.length ? [P.wordsUsedHint(taken.words)] : []), ...(facts ? [facts] : [])].join("\n");
     return {
       text,
       release: () => { const now = this.wakeHint; this.wakeHint = { misses: [...taken.misses, ...now.misses], words: addWords([...taken.words], now.words) }; },
@@ -1699,15 +1703,48 @@ export class Brain {
   /** 发之前看话里的原因、完成类断言（#0117，词表和「这一轮」见 claim.ts）：拦下带上这一轮查过的、跟这句草稿对上的教训（短话也问） */
   private async claimCheck(regionId: string, target: string, text: string): Promise<string | null> {
     const hit = this.claimFind(regionId, target, text);
+    if (hit?.level === "hint") { this.noteFactHint(hit, target); return null; }
     if (!hit || !this.claimHeld.first(`${targetKey(target)}\n${text}`, this.now(), param(this.db, "handover.graceMin") * 60_000)) return null;
-    this.log.info("claim check: held a message", { region: regionId, words: hit.words });
+    this.log.info("claim check: held a message", { region: regionId, words: hit.words, facts: hit.facts, fixed: hit.fixed });
     return P.claimHeld(hit, await this.handoverMatch(regionId, target, text, undefined, true) ?? "");
   }
 
-  /** 出错当不拦（不能因为这道核对让话发不出去） */
-  private claimFind(regionId: string, target: string, text: string): ClaimHit | null {
-    try { return findClaim(this.central, this.now(), regionId, target, text, personOfTarget(this.currentPeople(), target)); }
+  /** 出错当不拦（不能因为这道核对让话发不出去）。aud：话发给谁（#0125 核事实；最终回复扣着时 message 发改过的不再核第二次） */
+  private claimFind(regionId: string, target: string, text: string, o: { aud?: Audience; causeOnly?: boolean } = {}): ClaimHit | null {
+    try {
+      const person = personOfTarget(this.currentPeople(), target);
+      const aud = this.finalHeld.has(targetKey(target)) ? "other" : o.aud ?? (person?.privacy === "owner" ? "owner" : "other");
+      return findClaim(this.central, this.now(), regionId, target, text, person, { aud, causeOnly: o.causeOnly === true });
+    }
     catch (e) { this.log.warn("claim check failed (sent as is)", { region: regionId, error: String(e).slice(0, 200) }); return null; }
+  }
+
+  /** 照发了、事后才提示的（数对不上出处）：下一次工具调用之后或下一次叫醒时说，30 分钟没说出去就作废 */
+  private factHints: Array<{ at: number; text: string }> = [];
+  private noteFactHint(hit: ClaimHit, to: string): void {
+    this.log.info("fact check: hinted after sending", { facts: hit.facts });
+    this.factHints.push({ at: this.now(), text: P.factHint(personOfTarget(this.currentPeople(), to)?.name ?? to, hit.facts ?? []) });
+  }
+  private takeFactHints(): string {
+    const fresh = this.factHints.filter((h) => this.now() - h.at < 30 * 60_000);
+    this.factHints = [];
+    return fresh.map((h) => h.text).join("\n");
+  }
+
+  /** Bash 里 phone wx_send 发微信：不走发送前的检查，在这里看（认不出的命令放行；出错也放行） */
+  private wxFactGuard(tool: string, input: unknown): string | undefined {
+    const command = (input as { command?: unknown } | null)?.command;
+    if (tool !== "Bash" || typeof command !== "string" || !command.includes("wx_send")) return undefined;
+    const hints: Array<[ClaimHit, string]> = [];   // 只提示的先收着：整条命令放行了才入队，被拒的不入（重发时不会重复提示）
+    for (const wx of wxSendsOf(command)) {   // 一条命令里串了几条就每条都查
+      const hit = this.claimFind("main", wx.to, wx.text, { aud: personOfTarget(this.currentPeople(), wx.to)?.privacy === "owner" ? "owner" : "wx", causeOnly: true });
+      if (hit?.level === "hint") { hints.push([hit, wx.to]); continue; }
+      if (!hit || !this.claimHeld.first(`${targetKey(wx.to)}\n${wx.text}`, this.now(), param(this.db, "handover.graceMin") * 60_000)) continue;
+      this.log.info("claim check: held a wx_send", { words: hit.words, facts: hit.facts, fixed: hit.fixed });
+      return P.claimHeld(hit, "");
+    }
+    for (const [hit, to] of hints) this.noteFactHint(hit, to);
+    return undefined;
   }
 
   /**
@@ -3465,7 +3502,9 @@ export class Brain {
     const pending = this.finalHeld.get(key);
     const owner = !o.unchecked && !(pending && !pending.sentOriginal) && !to.group && personOfTarget(this.currentPeople(), to.target)?.privacy === "owner";
     const check = owner && this.blockWords(text).length > 0;
-    const claim = owner ? this.claimFind("main", to.target, text) : null;   // 这一轮查过什么，现在就定下（发之前还要等核对）
+    const found = owner ? this.claimFind("main", to.target, text) : null;   // 这一轮查过什么，现在就定下（发之前还要等核对）
+    if (found?.level === "hint") this.noteFactHint(found, to.target);
+    const claim = found?.level === "hint" ? null : found;
     const batch = this.nextSendBatch();   // 这一段的几个气泡同一批（「说过要做」认后来兑现时，同一段里的不算）
     // 这一轮要发的先记成「在路上」，发出去（或失败）一条划掉一条（#0051）
     const queued: Said[] = bubbles.map((b) => ({ text: b, at: this.now(), pending: true, batch }));
@@ -5659,7 +5698,7 @@ export class Brain {
     const provider = providerOf(this.cfg, spec.role);
     const kernel = this.kernelSeam();
     return new Region(spec, {
-      driver: this.speechDriver ?? this.driver, central: new CentralMemory(openDb(":memory:"), this.now), labeler: () => "",
+      driver: this.fastDriver ?? this.driver, central: new CentralMemory(openDb(":memory:"), this.now), labeler: () => "",
       render: { maxItemChars: this.cfg.limits.maxItemChars, timezone: this.cfg.schedule.timezone },
       model: this.modelOf(spec), ...(fallbackModel ? { fallbackModel } : {}),
       cwd: this.cfg.workspace, permissionMode: this.cfg.kernel.permissionMode,
@@ -5763,8 +5802,8 @@ export class Brain {
     if (p) return { name: p.name, owner: p.privacy === "owner", via: "list", last4 };
     // review0165: a number on speech.voice.phone.allow that her list does not know is the owner's, as every allowed number was before
     // (the list may simply not have it yet); the line says so in the log
-    const tail = (x: string): string => x.replace(/\D/g, "").slice(-9);
-    if ((speechCfg(this.cfg).voice.phone?.allow ?? []).some((a) => tail(a) === tail(number))) return { name: this.cfg.names.owner, owner: true, via: "allow", last4 };
+    // #0103b: the whole number, not its last nine digits (anyone may ring in now: a foreign number ending the same way is a stranger)
+    if ((speechCfg(this.cfg).voice.phone?.allow ?? []).some((a) => e164(a) === e164(number))) return { name: this.cfg.names.owner, owner: true, via: "allow", last4 };
     return { name: B.speech.phone.unknownCaller(last4), owner: false, via: "unknown", last4 };
   }
 

@@ -1089,7 +1089,7 @@
     "reply": "69daed5c060037ac/1427"
   },
   "midterm: a tight budget cuts every section": {
-    "reply": "c1cb2634eed18b85/3771"
+    "reply": "f751ea43b83f1eee/3833"
   },
   "midterm: an empty store": {
     "reply": "40a790ea2152dc1e/160"
@@ -1110,7 +1110,7 @@
     "reply": "83f2a947e3084fcf/1349"
   },
   "midterm: everything at once": {
-    "reply": "8d86c4f80cfbc270/5913"
+    "reply": "1c0117c01d4fed5f/5975"
   },
   "midterm: likes lines, a likes names line and a dislikes line": {
     "reply": "5b7cc2f2b592cc4e/1449"
@@ -1130,11 +1130,20 @@
   "midterm: recent events, a big one with its children folded in, links and people, stale names": {
     "reply": "5b98e1994f5e2aa3/2283"
   },
+  "midterm: the owner's quotes padded back past the window up to the floor, newest first": {
+    "reply": "b7435b56666206c0/1489"
+  },
   "midterm: the owner's quotes, more than fit, with how to turn the pages": {
-    "reply": "2963c94d422a3389/3811"
+    "reply": "7997ecef23f121f3/3804"
   },
   "midterm: the owner's quotes, one over 300 characters, one in capitals, others' and old ones left out": {
-    "reply": "838fbb76f31fd194/1304"
+    "reply": "713bdd99190cea33/1366"
+  },
+  "midterm: the stale line by default lists no names, only how many": {
+    "reply": "e23de26dbcbe1e9a/236"
+  },
+  "midterm: the stale line lists as many names as asked and counts the rest": {
+    "reply": "88fbd3584b6943dc/428"
   },
   "midterm: today's entries by the half hour, a retired event and an entry before four left out": {
     "reply": "af7a9706ed9466e1/1617"

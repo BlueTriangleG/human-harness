@@ -31,6 +31,8 @@ export interface FastOptions {
   /** 跑完就结束这一轮的工具 */
   noFollowUp?: readonly string[];
   maxTokens?: number;
+  /** #0157: said instead when the token cap cuts a tool call off (nothing is run); without it that turn fails with "max_tokens" */
+  truncatedLine?: string;
   maxCalls?: number;
   /** 测试换掉它；不给就用官方 SDK（defaultClient） */
   client?: () => FastClient;
@@ -262,7 +264,21 @@ class FastSession implements KernelSession {
         }
         if (!msg.content.length) throw new TurnStop({ ok: true });   // 空回：这一轮什么都没有，不算失败
         const uses = msg.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
-        if (msg.stop_reason === "max_tokens" && uses.length) throw new TurnStop({ ok: false, error: "max_tokens" });   // 工具输入可能被截断了：不跑
+        const cut = msg.stop_reason === "max_tokens";
+        if (cut) this.spec.log?.("fast truncated", { n, tools: uses.length, output: used.output });
+        if (cut && uses.length) {
+          // 工具输入可能被截断了：不跑。有固定的一句就说它（#0157：不能沉默），这一轮算说完；没有就照旧失败
+          const line = this.o.truncatedLine;
+          if (!line) throw new TurnStop({ ok: false, error: "max_tokens" });
+          const kept = msg.content.filter((b): b is Anthropic.TextBlock => b.type === "text");
+          const before = kept.map((b) => b.text).join("");
+          const said = (before.trim() && !"。！？!?，,.;；".includes(before.trimEnd().slice(-1)) ? "，" : "") + line;
+          this.history.push({ role: "assistant", content: [...kept, { type: "text", text: said }] as Anthropic.ContentBlockParam[] });
+          ev({ type: "say-part", text: said });
+          ev({ type: "say", text: before + said });
+          finished = true; end({ ok: true, error: "truncated" });
+          return;
+        }
         this.history.push({ role: "assistant", content: msg.content as Anthropic.ContentBlockParam[] });
         const says: string[] = [];
         for (const b of msg.content) {
@@ -270,7 +286,7 @@ class FastSession implements KernelSession {
           else if (b.type === "text" && b.text.trim()) says.push(b.text);
         }
         if (says.length) ev({ type: "say", text: says.join("") });
-        if (!uses.length) { finished = true; end({ ok: true }); return; }
+        if (!uses.length) { finished = true; end(cut ? { ok: true, error: "truncated" } : { ok: true }); return; }   // 截断的纯文本：电话那头念到最后一个完整分句（句号或逗号）为止，丢掉后面被截的字（line.ts finishStream）
         const results: Anthropic.ToolResultBlockParam[] = [];
         for (const use of uses) {
           this.check();

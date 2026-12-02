@@ -97,6 +97,8 @@ export interface FastCfg {
   briefModel: "haiku" | "sonnet";
   /** A standing brief older than this is said to be old (ms) */
   staleMs: number;
+  /** #0157: max_tokens of a fast-line request (the full line keeps 4096). Only a guard against running on (11-30: 174 tokens in 12 pieces); 「one or two sentences」 is kept by the handbook. A tool call has to fit in it too. Read when hhd starts */
+  maxTokens: number;
 }
 
 export interface VoiceCfg {
@@ -165,7 +167,7 @@ export const SPEECH_DEFAULTS: SpeechCfg = {
   },
   fallbackModel: "claude-sonnet-5-5",
   recipe: "full",
-  fast: { personaFile: "phone/persona-lite.md", briefFile: "phone/standing-brief.md", budgetTokens: 9_000, briefChars: 3_000, briefModel: "sonnet", staleMs: 3 * 3_600_000 },
+  fast: { personaFile: "phone/persona-lite.md", briefFile: "phone/standing-brief.md", budgetTokens: 9_000, briefChars: 3_000, briefModel: "sonnet", staleMs: 3 * 3_600_000, maxTokens: 300 },
   voice: {
     enabled: false, port: 8765, python: "", worker: "",
     asr: "assemblyai", asrKeyFile: "", asrModel: "assemblyai-stt-3-7-realtime-agent", asrUrl: "wss://streaming.assemblyai.com/v3/ws",

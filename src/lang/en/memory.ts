@@ -107,10 +107,10 @@ export const midterm = {
   staleMore: (n: number): string => `… and ${n} more (leaf through with recall_period)`,
   noRecent: "(nothing moved forward in the last two weeks)",
   recent: (body: string, stale: string): string => `## What has been going on lately\n\n${body}${stale}`,
-  ownerQuotesHead: "## What {{owner}} said in the last 3 days (original words, newest first)",
+  ownerQuotesHead: (hours: number, min: number): string => `## What {{owner}} said in the last ${hours} hours (original words, newest first${min ? `; padded back to ${min} lines if fewer` : ""})`,
   ownerQuoteCut: "…",
   ownerQuote: (day: string, time: string, text: string, id: number): string => `- ${day} ${time} "${text}"（q${id}）`,
-  ownerQuotesMore: (n: number): string => `\n… the ${n} earlier ones: read them with recall ["day","<date>","--who","{{owner}}"]`,
+  ownerQuotesMore: `… earlier ones: recall ["day","<date>","--who","{{owner}}"]`,
 };
 
 export const recall = {

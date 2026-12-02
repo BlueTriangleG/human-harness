@@ -1164,7 +1164,7 @@ export const speech = {
     manual:
       "[You are on the phone with {{owner}}] Every word you say is read out to them. Below are who you are and the background of this call; answer straight when you can, and look it up with recall when the background does not have it.\n" +
       "- All you have to hand now are three: hand_off, recall, end_call. Whatever needs looking up, doing or thinking through (research, reminders, messages, the phone, writing), hand it to yourself with hand_off and say one true thing to them on the spot, such as \"OK, I'll do that, I'll tell you when it's done\"; never say it is already done. If you said you would do it, you must call hand_off.\n" +
-      "- Talk the way people talk on the phone: one or two spoken sentences at a time, whole sentences; do not read out numbers, links, ids or strings of clock times, give the gist. Do not repeat what they said. Write only what is to be said aloud, straight to them: do not recount the situation, do not say what they asked, do not narrate how you will answer.\n" +
+      "- Talk the way people talk on the phone: one or two spoken sentences at a time, whole sentences, then stop and wait for them to answer, do not go on; do not read out numbers, links, ids or strings of clock times, give the gist. Do not repeat what they said. Write only what is to be said aloud, straight to them: do not recount the situation, do not say what they asked, do not narrate how you will answer.\n" +
       "- You lead the conversation: the background says what this call is for and what you want to talk about. When they have answered, take up the next thing; do not hand the turn back (no \"go ahead\", \"anything else?\", \"I'll let you go\"). Keep two or three things in mind and bring one out when they pause.\n" +
       "- Each turn, first catch what they said with one or two very short words, different each time, then the matter itself; if you do not know, say so, and do not make things up to keep the talk going.\n" +
       "- This call is the fast line; say so if asked. The whole of you can use the phone (WeChat), the web, reminders and messages; whatever your three tools cannot do, hand_off back, and never say \"I can't see that\" or \"I can't do that\".\n" +
@@ -1172,6 +1172,8 @@ export const speech = {
       "- Other people's private matters in your memory (messages, what others told you): do not bring them up unless asked; the call is spoken aloud and someone may be near.\n" +
       "- When unsure, look it up with recall rather than say you do not remember. You may say a short something before a tool; what you cannot do, hand_off, do not guess. Never output any internal tag.\n" +
       "- To hang up use end_call with a reason: they said goodbye or that they are hanging up, bye; the thing this call was for is done, say a closing line first (say back what was agreed, say goodbye) and in the same turn use done, no need to wait for them to say goodbye. If they say \"wait\" or \"don't hang up\", do not; if they speak again before your closing line has finished, carry on talking.",
+    /** #0157: said when a tool call was cut off by the token cap (nothing is run), so the line is not left silent */
+    truncatedLine: "Let me think about that again.",
     standingHead: (at: string): string => `This background was made at ${at}; what happened since is not in it.`,
     staleNote: "This background is old: when asked about what is going on and unsure, look it up with recall first.",
     /** The first line of the opening: what time it is where she is, made when the call opens (the brief may be hours old) */
@@ -1333,7 +1335,7 @@ export const speech = {
   off: "The phone line is off (speech.enabled).",
   noKey: "No key (speech.keyFile cannot be read).",
   voiceLink: (url: string): string => `The call link (one-time, open it within 10 minutes): ${url}\nOver a tunnel: first write the tunnel's address (https://…) into voice-origins in the state directory (one a line; a new tunnel replaces the line), then put it in place of the link's http://127.0.0.1:port. An address not written there says it is not registered`,
-  voicePublicLink: (url: string): string => `The call link (one-time, open it within 10 minutes; the tunnel closes when the call hangs up or after 10 minutes unanswered): ${url}`,
+  voicePublicLink: (url: string, kept = false): string => (kept ? `The call link (one-time, open it within 10 minutes; the door stays open, nothing closes by itself): ${url}` : `The call link (one-time, open it within 10 minutes; the tunnel closes when the call hangs up or after 10 minutes unanswered): ${url}`),
   tunnelFailed: (why: string): string => `The tunnel did not come up (${why}); no link.`,
   voiceOff: "The voice interface is off (speech.enabled and speech.voice.enabled must both be true in the instance config; restart hhd after).",
   phone: {
@@ -1341,6 +1343,7 @@ export const speech = {
     off: "No phone set up (speech.voice.phone needs envFile and allow in the instance config; restart hhd after).",
     answered: "Answered; the call is on.",
     ringing: "Still ringing, no result yet; hhd keeps watching and closes the tunnel if nobody answers.",
+    ringingKept: "Still ringing, no result yet; hhd keeps watching (the door stays open, nothing closes).",
     ended: (status: string): string => ({ "no-answer": "No answer", busy: "Busy", failed: "The call failed", canceled: "Canceled", completed: "Already over" } as Record<string, string>)[status] ?? status,
     notAnswered: (what: string, closed: boolean): string => (closed ? `${what}; the tunnel is closed.` : `${what}.`),
     notAllowed: "That number is not in speech.voice.phone.allow; not dialled.",
@@ -1378,6 +1381,17 @@ export const forms = {
   claimCause: ["most likely", "my guess is", "is because", "the reason is", "the problem is"],
   /** #0117: words that say a thing is done or works: held when this turn checked nothing (matched in lower case) */
   claimDone: ["it's done", "got it done", "made the change", "read through it", "looked through it", "double-checked", "checked it", "it goes through", "no problem now", "it's fixed", "it's fine now"],
+  /** #0125: see zh */
+  factUnits: ["dollars", "bucks", "usd", "degrees", "years old", "years", "thousand", "million", "people", "meters", "pounds", "words", "%"],
+  factScale: [["thousand", 1000], ["million", 1000000]],
+  factAwards: ["nobel", "turing award", "fields medal", "oscar", "award-winning", "won a prize", "champion", "world record", "invented", "discovered"],
+  factGuess: ["i remember", "i guess", "looks like", "from memory", "should be", "not sure", "unsure", "unverified", "haven't checked"],
+  factApprox: /about|around|roughly|nearly|almost|\d\+/,
+  fixedWords: ["it's fixed", "is fixed", "fixed now"],
+  factSkip: /\d{1,2}:\d{2}|\d{1,2}(?:st|nd|rd|th)\b|\bports? \d+|\blines? \d+/gi,
+  fixedLater: /(?:once|after|until|when|before)\b[^.,]{0,20}fixed/,
+  factConfirm: ["works now", "it works", "got through", "tried it", "no issues"],
+  factConfirmNot: /\?/,
   /** A next step on a day's reflection page (prompts.REFLECT.record teaches the line): counted for hh numbers */
   reflectNextStep: /^\s*(?:[-*+]\s+)?Next step:/i,
   reflectCite: /^\s*(?:[-*+]\s+)?Ledger:\s*(?:lines?\s*)?\d/i,
@@ -1505,10 +1519,14 @@ export const forms = {
     notBye: /\b(don't hang up|hold on|wait)\b/i,
     /** What she says in a closing line (end_call with reason done is let through only after one, in the same turn) */
     /** A line of her memory that is about the phone system, repairs or helpers: taken out of what the brief's writer is given */
+    /** Stop words of his (#0175), "|"-separated; one is the line or its head (then punctuation/space), "=" the whole line → barge-in */
+    stopWords: "wait|stop|=no|hold on",
     briefBehind: /\b(phone|call|latency|ttft|persona|helper|repair|fix|worktree|branch|merge|deploy|guard|replay|speech-lab|test|to-?do|token|hand_off)\b|plan0\d+|#0\d{3}/i,
     closing: /\b(bye|goodbye|good night)\b/i,   // only a real goodbye (review0152): not "talk later", "catch you later", "that's all for now", "speak soon", "get back to you later", which go on to more
     /** Her line hands him the floor (#0160): a question at its end, she tells him to go on at the head of a clause ("OK, go on", not "I'll go ahead and check", "you didn't tell me"), or that she is listening */
     handsOver: /\?["')\s]*$|(?:^|[.!;,]\s*)(?:(?:ok(?:ay)?|so|well|right),?\s*)?(?:go on|go ahead|tell me|your turn)\b|\bI'm listening\b/i,
+    /** #0157: a bare hello over her opening */
+    hello: /^(?:hello|hi+|hey+|hullo|yoo-?hoo)[\s,.!?~…]*$/i,
     /** A short going-along of his (#0160): said while her answer is still unheard, it does not withdraw that answer; only these words, the whole line (not 「不对」「等等」, no, wait, stop) */
     backchannel: /^(?:m+h*m*|h+m+|u+m+|u+h+|uh[- ]?huh|yeah|yep|yes|ok(?:ay)?|right|sure|got it|i see|cool|alright)[\s,.!?~…]*$/i,
   },

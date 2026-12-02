@@ -177,3 +177,17 @@ export async function writeBrief(o: { client: FastClient; model: string; owner: 
   if (!text) throw new Error("empty brief");
   return text.length > o.maxChars ? text.slice(0, o.maxChars) : text;
 }
+
+/**
+ * #0103b: a phone number as E.164 for comparing two numbers whole: spaces, dashes and brackets go, 00 becomes +, the trunk 0 written
+ * after +61 goes (+61 0412… is +61412…), and a number written locally with a leading 0 is taken as +61 (the role's own line is an
+ * Australian one). Only used to tell whether a caller is the number she was given to be the owner's (the last digits are not enough:
+ * once anyone may ring in, a foreign number that ends the same way would be the owner)
+ */
+export function e164(n: string): string {
+  let s = n.replace(/[\s().-]/g, "");
+  if (s.startsWith("00")) s = `+${s.slice(2)}`;
+  else if (/^0\d/.test(s)) s = `+61${s.slice(1)}`;
+  else if (/^\d/.test(s)) s = `+${s}`;
+  return s.replace(/^\+610/, "+61");
+}

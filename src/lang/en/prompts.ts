@@ -355,8 +355,15 @@ export const HANDOVER_CHECK = "This one has not gone out yet: it is something to
 export const finalReplyHeld = (who: string, secs: number, said: string, notes: string): string =>
   `What you wrote last this turn to ${who} has not gone out yet: something in it touches an important lesson in the notebook that has block words. Check it against the entries below, then give ${who} the changed version directly in the last words of this turn (if it checks out, write it once more as it was; this turn is not held again). If no new reply comes within ${secs} seconds, the original goes out as it was.\nThe words that did not go out:\n${said}\n${notes}`;
 
+const quoted = (ws: readonly string[]): string => ws.map((w) => `"${w}"`).join(", ");
 export const claimNote = (h: ClaimHit, lessons: string): string =>
-  `You said ${h.words.map((w) => `"${w}"`).join(", ")}; this turn${h.who ? ` (since ${h.who}'s message)` : ""}${h.checks.length ? ` you only checked:\n${h.checks.map((c) => `- ${c}`).join("\n")}\nIs that enough? If not, check more or say you are unsure.` : " you did not check. Check, or say you are unsure."}${lessons && `\n${lessons}`}`;
+  `${[
+    h.words.length ? `You said ${quoted(h.words)}; this turn${h.who ? ` (since ${h.who}'s message)` : ""}${h.checks.length ? ` you only checked:\n${h.checks.map((c) => `- ${c}`).join("\n")}\nIs that enough? If not, check more or say you are unsure.` : " you did not check. Check, or say you are unsure."}` : "",
+    h.facts?.length ? `${quoted(h.facts)}: not in anything checked lately. Check, or say "I remember…".` : "",
+    h.fixed ? 'They have not tried it: say "merged, waiting for you to try", not "fixed".' : "",
+  ].filter(Boolean).join("\n")}${lessons && `\n${lessons}`}`;
+/** #0125: said after the next tool call or wake */
+export const factHint = (who: string, facts: readonly string[]): string => `You sent ${who} ${quoted(facts)}; nothing checked lately shows it. If wrong, correct it.`;
 export const claimHeld = (h: ClaimHit, lessons: string): string => `This one has not gone out yet: ${claimNote(h, lessons)}\nTo send it as is, send it again unchanged within ten minutes.`;
 export const finalClaimHeld = (who: string, secs: number, said: string, note: string): string =>
   `What you wrote last to ${who} has not gone out yet: ${note}\nAfter checking, write the changed version as the last reply (if it holds, write it again as is); with no new reply in ${secs}s the original goes out.\nOriginal:\n${said}`;

@@ -151,11 +151,11 @@ export const midterm = {
   noRecent: "（最近两周没有新进展的事）",
   /** 最近在发生的事：body 是事件视图，stale 是最近没动的那一行（可以是空的） */
   recent: (body: string, stale: string): string => `## 最近在发生的事\n\n${body}${stale}`,
-  ownerQuotesHead: "## {{owner}} 最近 3 天说的话（原话，新的在前）",
+  ownerQuotesHead: (hours: number, min: number): string => `## {{owner}} 最近 ${hours} 小时说的话（原话，新的在前${min ? `；不满 ${min} 句就往前补到 ${min} 句` : ""}）`,
   /** 原话超过 300 字时补在后面的省略号 */
   ownerQuoteCut: "…",
   ownerQuote: (day: string, time: string, text: string, id: number): string => `- ${day} ${time}「${text}」（q${id}）`,
-  ownerQuotesMore: (n: number): string => `\n……更早的 ${n} 句用 recall ["day","<日期>","--who","{{owner}}"] 翻`,
+  ownerQuotesMore: `……更早的：recall ["day","<日期>","--who","{{owner}}"]`,
 };
 
 /** 事件的回想（src/memory/events/recall.ts）：想起一串、一个人最近的、展开一件事、按时间段翻、反查、自动联想 */

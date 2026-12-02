@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Logger } from "../log.ts";
 import type { VoiceCfg } from "../config.ts";
+import { B } from "../lang/index.ts";
 import { FRAME, FrameReader, decodeAudioDown, encodeAudioUp, encodeJson } from "./frames.ts";
 
 export type WorkerEvent =
@@ -42,9 +43,9 @@ export interface VoiceWorker {
   close(): Promise<void>;
 }
 
-/** 工作进程第一帧的配置（speech.voice 里那几样）：Fish、AssemblyAI 的 key 只给文件路径，key 本身由它自己读 */
+/** 工作进程第一帧的配置（speech.voice 里那几样，加语言包里的叫停短词 stopWords，#0175）：Fish、AssemblyAI 的 key 只给文件路径，key 本身由它自己读 */
 export function workerConfig(v: VoiceCfg): Record<string, unknown> {
-  return { asr: v.asr, asrKeyFile: v.asrKeyFile, asrModel: v.asrModel, asrUrl: v.asrUrl, asrVoiceFocus: v.asrVoiceFocus, sttModel: v.sttModel, sttLanguage: v.sttLanguage, denoise: v.denoise, vadStop: v.vadStop, turnWait: v.turnWait, holdMax: v.holdMax, turnMax: v.turnMax, bargeWords: v.bargeWords, fishKeyFile: v.fishKeyFile, fishVoice: v.fishVoice, fishModel: v.fishModel, fishLatency: v.fishLatency, fishOverrun: v.fishOverrun };
+  return { asr: v.asr, asrKeyFile: v.asrKeyFile, asrModel: v.asrModel, asrUrl: v.asrUrl, asrVoiceFocus: v.asrVoiceFocus, sttModel: v.sttModel, sttLanguage: v.sttLanguage, denoise: v.denoise, vadStop: v.vadStop, turnWait: v.turnWait, holdMax: v.holdMax, turnMax: v.turnMax, bargeWords: v.bargeWords, stopWords: B.forms.speech.stopWords.split("|"), fishKeyFile: v.fishKeyFile, fishVoice: v.fishVoice, fishModel: v.fishModel, fishLatency: v.fishLatency, fishOverrun: v.fishOverrun };
 }
 
 /** 代码里带的那份工作进程脚本 */

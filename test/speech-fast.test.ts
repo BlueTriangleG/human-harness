@@ -60,7 +60,7 @@ function tool(name: string, out: string | (() => Promise<string>), seen: unknown
   return { name, description: `${name} tool`, shape: { q: z.string() }, handler: async (a) => { seen.push(a); return typeof out === "string" ? out : out(); } };
 }
 
-interface Opts { tools?: ToolDef[]; deny?: string; key?: () => string | null; makeClient?: () => FastClient; rolledBack?: (done: Array<{ name: string; input: unknown; result: string; isError: boolean }>) => string | undefined; model?: string; thinking?: "off" | "adaptive"; afterTool?: () => string | undefined; beforeTool?: (t: string) => string | undefined; onEvent?: (e: KernelEvent) => void }
+interface Opts { truncatedLine?: string; tools?: ToolDef[]; deny?: string; key?: () => string | null; makeClient?: () => FastClient; rolledBack?: (done: Array<{ name: string; input: unknown; result: string; isError: boolean }>) => string | undefined; model?: string; thinking?: "off" | "adaptive"; afterTool?: () => string | undefined; beforeTool?: (t: string) => string | undefined; onEvent?: (e: KernelEvent) => void }
 
 function open(replies: Reply[], o: Opts = {}) {
   const clock = { t: 0 };
@@ -71,6 +71,7 @@ function open(replies: Reply[], o: Opts = {}) {
     apiKey: o.key ?? (() => "k-test"),
     thinking: () => o.thinking ?? "off",
     noFollowUp: ["hand_off", "end_call"],
+    ...(o.truncatedLine ? { truncatedLine: o.truncatedLine } : {}),
     client: o.makeClient ?? (() => client),
     now: () => clock.t,
     ...(o.rolledBack ? { rolledBack: o.rolledBack } : {}),
@@ -757,4 +758,27 @@ test("fast kernel (step 11): each call logs when the reply started (startMs) bes
   const call = k.logs.find(([m]) => m === "fast call")![1];
   assert.equal(call.startMs, 300, "send → message_start");
   assert.equal(call.firstTextMs, 700, "send → first word");
+});
+
+// #0157: the token cap cut a reply off. Plain text: the turn is over (ok) and says it was cut, so the phone line drops the unfinished
+// sentence; a tool call: nothing is run, a fixed short line is said instead (she is never silent), and the history stays one the API takes.
+test("fast kernel (#0157): a reply cut by max_tokens is a finished turn marked truncated", async () => {
+  const k = open([{ content: [{ type: "text", text: "好的。我先说到这里然后" }], stop: "max_tokens" }]);
+  await k.say("一");
+  assert.equal(end(k.events).ok, true);
+  assert.equal(end(k.events).error, "truncated");
+});
+
+test("fast kernel (#0157): a tool call cut by max_tokens is not run; the fixed line is said and the next request is legal", async () => {
+  const seen: unknown[] = [];
+  const k = open([
+    { content: [{ type: "text", text: "好 我去弄" }, { type: "tool_use", id: "t1", name: "hand_off", input: { q: "天" } }], stop: "max_tokens" },
+    TEXT("嗯"),
+  ], { tools: [tool("hand_off", "ok", seen)], truncatedLine: "我再想一下。" });
+  await k.say("查天气");
+  assert.deepEqual(seen, [], "the cut tool call is not run");
+  assert.equal(end(k.events).ok, true);
+  assert.ok(k.events.some((e) => e.type === "say" && e.text.endsWith("我再想一下。")), JSON.stringify(k.events.filter((e) => e.type === "say")));
+  await k.say("二");
+  assert.equal(legal(msgs(k.calls[1]!)), null);
 });

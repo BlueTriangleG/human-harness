@@ -13,6 +13,9 @@ import { join } from "node:path";
 import { spawnWorker, workerConfig } from "../src/voice/worker.ts";
 import type { WorkerEvent } from "../src/voice/worker.ts";
 import { speechCfg } from "../src/config.ts";
+import { forms as formsZh } from "../src/lang/zh/brain.ts";
+import { forms as formsEn } from "../src/lang/en/brain.ts";
+const B_ZH = { forms: formsZh }, B_EN = { forms: formsEn };
 
 const PY = join(homedir(), ".openclaw/workspace/projects/voice-pipeline/.venv/bin/python");
 const skip = existsSync(PY) ? false : "the voice python is not installed here";
@@ -201,6 +204,70 @@ test("voice worker (#0159): before he has spoken, a back-channel answer or two C
   assert.deepEqual(JSON.parse(r.stdout), [true, true, true, true, true, false, false, false, false, false]);
 });
 
+// The list the tests run the worker with (same shape as the packs': "|"-separated, "=" = the whole line only). Their own words, so that
+// the comparison with a worker without the rule is about behaviour, not about the packs having no list there
+const STOP = "不是|不对|等下|等一下|等等|停|别说了|打住|慢点|wait|stop|=no|hold on".split("|");
+
+test("voice worker (#0175): the packs carry the stop-word lists (Chinese words in the Chinese pack, English in both; 「no」 only as the whole line)", { timeout: 20_000 }, () => {
+  const zh = ((B_ZH.forms.speech as { stopWords?: string }).stopWords ?? "").split("|"), en = ((B_EN.forms.speech as { stopWords?: string }).stopWords ?? "").split("|");
+  for (const w of ["不是", "不对", "等下", "等等", "停", "别说了", "打住", "慢点", "wait", "stop", "=no", "hold on"]) assert.ok(zh.includes(w), `zh pack: ${w}`);
+  for (const w of ["wait", "stop", "=no", "hold on"]) assert.ok(en.includes(w), `en pack: ${w}`);
+  assert.ok(!zh.includes("no") && !en.includes("no"), "a bare 「no」 would stop her on 「no problem」");
+});
+
+test("voice worker (#0175): which lines are a stop word — the word alone or at the head followed by punctuation / space; not inside another word; 「=」 words only as the whole line; a half-heard end never counts early", { timeout: 20_000 }, () => {
+  // on a worker without the rule nothing is a stop word (so this fails on its behaviour there, not on a missing name)
+  const code = "import sys, json; sys.path.insert(0, sys.argv[1]); import voice_worker as v; f = getattr(v, 'is_stop_word', lambda *a, **k: False); w = json.loads(sys.argv[2]); print(json.dumps([f(t, w, fin) for t, fin in json.loads(sys.argv[3])]))";
+  const run = (lines: Array<[string, boolean]>) => {
+    const r = spawnSync(PY, ["-c", code, join(import.meta.dirname, "../src/voice"), JSON.stringify(STOP), JSON.stringify(lines)], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout) as boolean[];
+  };
+  const yes = ["不是", "不是。", "不是，我是说", "不对", "等下", "等下，", "等一下！", "等等", "停", "停！", "别说了", "打住", "慢点", "慢点，慢点", "Wait", "wait, wait", "Stop.", "stop it", "Hold on", "hold on a second", "No", "No.", "no！", "，不是"];
+  assert.deepEqual(run(yes.map((t) => [t, true])), yes.map(() => true), "final lines that stop her");
+  const no = [
+    "不是很", "不是说", "不对称", "不对劲", "停车", "停下来", "等下班", "等下午", "慢点吃", "等等看",
+    "waiting", "wait5", "stopper", "stopping", "no problem", "no way", "no worries", "no no no", "nobody", "now", "hold onto it",
+    "嗯", "对", "好", "哦", "嗯嗯，好的", "行", "Hello", "OK OK", "uh", "", "。", "是不是", "我想等下",
+  ];
+  assert.deepEqual(run(no.map((t) => [t, true])), no.map(() => false), "final lines that only look like one");
+  // a line still being heard: the last word may be unfinished (no → no problem, 不是 → 不是很, wait → waiting)
+  const early = ["不是", "等下", "停", "wait", "stop", "hold on", "no", "no.", "不是很", "wait5"];
+  assert.deepEqual(run(early.map((t) => [t, false])), early.map(() => false), "heard so far, nothing after the word yet");
+  const sure = ["不是，", "停！", "wait, ", "stop ", "hold on, ", "不是，我是说"];
+  assert.deepEqual(run(sure.map((t) => [t, false])), sure.map(() => true), "a heard stop that is followed by punctuation or space is sure");
+  assert.deepEqual(run([["no, ", false], ["no problem", false]]), [false, false], "「=no」 is never early");
+});
+
+test("voice worker (Pipecat, #0175): while she speaks, lines that only look like a stop word do not stop her (and are logged as swallowed); a real 「不是，」 (two words, under the threshold) does", { skip, timeout: 150_000 }, async () => {
+  const look = [
+    { interim: "不是", final: "不是很" }, { interim: "no", final: "no problem" }, { interim: "不对称", final: "不对称" }, { interim: "停车", final: "停车" },
+    { interim: "等下班", final: "等下班" }, { interim: "慢点吃", final: "慢点吃" }, { interim: "no way", final: "no way" }, { interim: "no worries", final: "no worries" },
+  ];
+  const c = call({ stt: [...look, { interim: "不是", final: "不是，" }], ttsMs: 12_000 }, { stopWords: STOP });
+  try {
+    await c.w.ready;
+    // the fake voice talks for about ten seconds: say again every two lines
+    for (let n = 1; n <= look.length; n++) {
+      if (n % 2 === 1) {
+        const chunk = Math.ceil(n / 2);
+        c.w.send({ op: "say", chunk, text: "从前有座山，山里有座庙，庙里有个老和尚" });
+        assert.ok(await c.until(() => c.audio.some((x) => x.chunk === chunk), 10_000), "it speaks");
+        await sleep(500);
+      }
+      c.speak(join(FIX, "one-zh.wav"));
+      await sleep(2_500);
+      assert.ok(!c.events.some((e) => e.ev === "barge"), `#${n} (${look[n - 1]!.final}) does not stop her`);
+    }
+    const count = () => c.logs.filter((l) => /swallowed: rule=/.test(l)).length;
+    await c.until(() => count() >= look.length, 4_000);
+    const swallowed = count();
+    assert.ok(swallowed >= look.length, `every look-alike reached the threshold and was swallowed (${swallowed}): ${c.logs.filter((l) => /swallowed/.test(l)).join("|")}`);
+    c.speak(join(FIX, "cut-in-zh.wav"));
+    assert.ok(await c.until(() => c.events.some((e) => e.ev === "barge"), 6_000), `「不是，」 stops her: ${JSON.stringify(c.events.map((e) => e.ev))}`);
+  } finally { await c.stop(); }
+});
+
 test("voice worker (Pipecat, #0159): once he has spoken, the four-character threshold and the back-channel rule are back on a phone call", { skip, timeout: 90_000 }, async () => {
   const c = call({ stt: [{ interim: "等一下我还没说完", final: "等一下我还没说完" }, ...Array(4).fill({ interim: "嗯嗯，好的好的，行", final: "嗯嗯，好的好的，行。" })], ttsMs: 12_000 }, PHONE);   // his first line may take two VAD stops: the rest of the script is back-channel
   try {
@@ -270,6 +337,20 @@ test("voice worker (Pipecat, #0099 step 5): a pause after 「我觉得」 does n
   } finally { await c.stop(); }
 });
 
+// #0149 (11-29 real call): 「所以你可以试着下一次聊的时候。」 read as done, the turn ended 0.5 s after it and her answer came while he went on
+test("voice worker (Pipecat, #0149): a pause after a line ending in 的时候 does not end his turn; what he says after it is the same line", { skip, timeout: 90_000 }, async () => {
+  const c = call({ stt: [{ final: "所以你可以试着下一次聊的时候。" }, { final: "嗯，临时压一个底" }], finalDelayMs: 300 });
+  try {
+    await c.w.ready;
+    await sleep(500);
+    c.speak(join(FIX, "pause-zh.wav"));   // two stretches of speech with 0.8 s of quiet between them
+    assert.ok(await c.until(() => c.events.some((e) => e.ev === "stt"), 15_000), JSON.stringify(c.events));
+    await sleep(2_000);
+    const stt = c.events.filter((e) => e.ev === "stt") as Array<Extract<WorkerEvent, { ev: "stt" }>>;
+    assert.deepEqual(stt.map((e) => e.text), ["所以你可以试着下一次聊的时候。嗯，临时压一个底"], "one line, not two");
+  } finally { await c.stop(); }
+});
+
 test("voice worker (Pipecat, #0099 step 5): he starts again while her answer is on its way but not heard yet — barge, and none of that piece comes out", { skip, timeout: 90_000 }, async () => {
   const c = call({ stt: [{ interim: "我还没说完", final: "我还没说完" }], ttsMs: 2_000, ttsDelayMs: 1_500 });
   try {
@@ -307,6 +388,17 @@ test("voice worker (Pipecat, review0099a): with AssemblyAI in use, hanging up re
   const used = c.events.find((e) => e.ev === "asr_used") as (WorkerEvent & { seconds: number }) | undefined;
   assert.ok(used, JSON.stringify(c.events.map((e) => e.ev)));
   assert.ok(used.seconds >= 1, `${used.seconds} s`);
+});
+
+// #0177 (12-02: the first seven or eight seconds of a call he could not be heard): ready is said only when the speech-to-text is connected
+test("voice worker (Pipecat, #0177): ready waits for the speech-to-text's connection, not only for the pipeline", { skip, timeout: 90_000 }, async () => {
+  const quick = call({ stt: [], aai: "ok" });
+  const slow = call({ stt: [], aai: "ok", aaiConnectMs: 2_500 });
+  try {
+    const [q, s] = [(await quick.w.ready).load_ms, (await slow.w.ready).load_ms];
+    assert.ok(s >= 2_500, `ready came after ${s} ms, the connection takes 2500`);
+    assert.ok(q < s, `without the delay ready is earlier (${q} < ${s})`);
+  } finally { await quick.stop(); await slow.stop(); }
 });
 
 // #0099 step 6 (rowan 11-22: 「先说一句，顿一会儿，说一句」): a turn's pieces go into one voice context, so the voice works on

@@ -22,6 +22,8 @@ export interface VoiceClient {
 const OPENER_DONE_MAX_MS = 6_000;
 /** 他「开口」结束以后再等这么久，没来字就算是假的（听写晚到的半截字、屋里的声音），压着的回答放出去 */
 const HOLD_AFTER_END_MS = 800;
+/** #0157: after a clear to the worker, this long before her opening is handed to it again (the voice reconnects after an interrupt) */
+const CLEAR_SETTLE_MS = 800;
 
 export interface SessionDeps {
   line: SpeechLine;
@@ -47,6 +49,8 @@ export interface SessionDeps {
    * 不给 = 来电、网页电话：照旧她先开口
    */
   waitFirstMs?: number;
+  /** #0177: the line was already opened and warmed before the call was answered (the voice server's preload): not done again here */
+  prepared?: Promise<void>;
 }
 
 /** 前端发来的文字帧 */
@@ -94,6 +98,10 @@ const FLOOR_QUIET_MS = 10_000;
 export function handsOver(line: string): boolean {
   return B.forms.speech.handsOver.test(line.trim());
 }
+/** #0157: a bare 「喂」/「hello」 (or a going-along) over her opening: it is the answer to her greeting, not a line to answer */
+export function isHello(text: string): boolean {
+  return B.forms.speech.hello.test(text.trim()) || goesAlong(text);
+}
 /** A short going-along of his (#0160, review0160): the whole line is one of the pack's words for it (「不对」「等等」「no」 are not, short as they are) */
 export function goesAlong(text: string): boolean {
   return B.forms.speech.backchannel.test(text.trim());
@@ -118,7 +126,7 @@ export class VoiceSession {
   /** 这一轮在说（交出了第一段到配完最后一段） */
   private speaking = false;
   /** 她还在想的时候他又开口了：交给配音的先存在这里，等看清他是不是真说了（#0099 第 10 步） */
-  private hold: { ops: Array<Record<string, unknown>> } | null = null;
+  private hold: { ops: Array<Record<string, unknown>>; clearFirst?: boolean; settling?: boolean } | null = null;
   /** 一个字还没播出来就被一次「开口」撤回了：开口完了又没来字，就重新答（#0099 第 10 步，review0099a r44） */
   private retry: object | null = null;
   /** 电话线这一轮还没回 */
@@ -159,7 +167,7 @@ export class VoiceSession {
   async start(): Promise<void> {
     this.openedAt = this.d.now();
     // 来电：工作进程载模型的这几秒里，电话线先开起来、预热缓存（#0099 第 3 步）；第一句排在它后面
-    const prepared = this.d.line.prepare({ ...(this.d.test ? { test: true } : {}), ...(this.d.phone ? { phone: true } : {}) }).catch((e: unknown) => { this.d.log.warn("voice: prepare failed", { error: String(e).slice(0, 200) }); });
+    const prepared = this.d.prepared ?? this.d.line.prepare({ ...(this.d.test ? { test: true } : {}), ...(this.d.phone ? { phone: true } : {}) }).catch((e: unknown) => { this.d.log.warn("voice: prepare failed", { error: String(e).slice(0, 200) }); });
     // 接通这一刻就放一句提前配好的招呼，不等工作进程、不等模型（#0119：他等了约 6 秒先说了 hello）；她打出去的也放，用外拨那组（#0135）
     const waitFirst = this.d.waitFirstMs;
     if (this.d.greet) this.pickOpener(prepared);
@@ -259,6 +267,12 @@ export class VoiceSession {
         if (!e.text.trim()) return;
         this.d.client.sendJson({ type: "user", text: e.text, final: e.final });
         if (e.final) this.retry = null;   // 他真说了：下一轮会一起答，不用重答
+        // #0157: only a 「喂」 over her opening, none of it heard yet: it is let go on as it was, and that 「喂」 is not answered on its own
+        if (e.final && this.turnT.kind === "greet" && !this.said.length && this.hold && isHello(e.text)) {
+          this.d.log.info("voice opening: he said hello over it, it goes on", {});
+          this.release();
+          return;
+        }
         if (e.final && this.hold) {   // 压着的时候他真说了一句：这一轮撤回，他那句（上一句）接到下一轮一起答
           const held = this.hold.ops.filter((o) => o.op === "say").map((o) => String(o.text));
           this.hold = null;
@@ -283,6 +297,7 @@ export class VoiceSession {
       case "barge":
         this.dropVoicing();   // 她没在说也会来：工作进程自己把正在配的那句招呼掐了（review0118）
         this.d.log.info("voice barge (worker)", { speaking: this.speaking, thinking: this.thinking, opener: this.openerText !== undefined, hushMs: e.hushMs ?? null });   // #0137：没进 interrupt 的也留一笔
+        if (this.holdOpening()) return;
         if (this.speaking || this.thinking) {
           const heardNothing = this.said.length === 0;   // 前端还没收到这一轮的音频
           this.interrupt(e.hushMs);
@@ -351,7 +366,24 @@ export class VoiceSession {
     this.after(r, true);
   }
 
+  /**
+   * #0157 (11-30 real call: her opening was made, he said 「喂」, the barge-in threw all of it away and a new one took ~4 s):
+   * her opening turn, none of it played yet, is hushed by the worker; keep what was handed to the voice and hold it like a
+   * start while she thinks — released if no words come (or only a hello), withdrawn only when he says something real
+   */
+  private holdOpening(): boolean {
+    if (this.turnT.kind !== "greet" || this.hold || this.said.length || !this.turnOps.some((o) => o.op === "say")) return false;
+    // the worker only hushed (its stream is still "in a turn", a half piece may still be in the voice): release() clears it first (as bridge.clear does), waits, then hands the pieces again
+    this.hold = { ops: [...this.turnOps], clearFirst: true };
+    this.d.line.holding(true);
+    this.d.log.info("voice barge: her opening is held, not thrown away", { ops: this.hold.ops.length });
+    return true;
+  }
+  /** The ops this turn has handed to the voice, kept to hand them again if the worker hushed them before a sound (#0157) */
+  private turnOps: Array<Record<string, unknown>> = [];
+
   private begin(kind: TurnKind): void {
+    this.turnOps = [];
     // a turn answering him takes his line's times (once: typed words later are not timed from it); any other starts bare
     this.turnT = kind === "reply" || kind === "again" ? { ...heardTimes(this.timing), kind } : { kind };
     if (kind === "reply" || kind === "again") this.timing = {};
@@ -467,6 +499,7 @@ export class VoiceSession {
       if (!said) { this.doneUpTo = Math.max(this.doneUpTo, Number(op.chunk)); return; }   // only emoji: nothing to voice, and the turn does not wait for it
       if (said !== op.text) op = { ...op, text: said };
     }
+    if (this.turnT.kind === "greet") this.turnOps.push(op);
     if (this.hold) this.hold.ops.push(op);
     else this.d.worker.send(op);
   }
@@ -656,10 +689,20 @@ export class VoiceSession {
   }
 
   /** 他「开口」完了一直没字：压着的照原样交给配音 */
-  private release(): void {
+  private release(settled = false): void {
     const h = this.hold;
-    this.hold = null;
     if (!h) return;
+    if (h.settling && !settled) return;   // #0157: cleared, still waiting for the worker: only the settle timer lets the pieces go
+    // #0157: the worker's interrupt (Fish drops the connection and reconnects, ~700 ms) has no receipt to wait for: clear, wait, then hand the pieces
+    // again (a say that goes in before the interrupt is done is lost); what comes meanwhile stays in the hold
+    if (h.clearFirst) {
+      h.clearFirst = false;
+      h.settling = true;
+      this.d.worker.send({ op: "clear" });
+      this.d.later(() => { if (this.hold === h && !this.ended) { h.settling = false; this.release(true); } }, CLEAR_SETTLE_MS);
+      return;
+    }
+    this.hold = null;
     this.d.log.info("voice hold: released", { ops: h.ops.length });
     this.d.line.holding(false);   // 压着时说完的那句这时才记成「说了」
     for (const op of h.ops) this.d.worker.send(op);

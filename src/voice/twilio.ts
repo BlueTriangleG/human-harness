@@ -6,7 +6,7 @@
 // - WS /twilio/ws/<令牌>：Media Streams（8 kHz μ-law base64 的 JSON）⇄ 会话的前端合约（16k 进、24k 出的 PCM、ping、played、clear）。
 //   每一段音频前面发一个 mark，Twilio 播到那里回过来 = 那一段开始播（插嘴截电话线靠它）；clear 时 Twilio 会把没播的 mark
 //   全回过来，只认「发了还没回」的那些
-// - 隧道（#0103 那条，不常开）开着时号码的 VoiceUrl 指它，关了改回兜底（fallbackUrl：Twilio 那边托管的一段 TwiML）
+// - 隧道（#0103）开着时号码的 VoiceUrl 指它；#0103b 起默认常开（alwaysOn），谁打进来都接，按名单认人（#0165），关掉就只接 allow、隧道按需开，关了改回兜底（fallbackUrl：Twilio 那边托管的一段 TwiML）
 // - 打出去（hh speech call）：开隧道、改 VoiceUrl、拨、每 2 秒查一次状态；没接（no-answer、busy、failed、canceled，或者
 //   completed 了却一通都没接起来）当场关这通自己开的隧道，不等 10 分钟；接起来 10 秒流还没连上，挂掉这通、关隧道。
 //   一次只拨一通；线没开不拨；Twilio 的每个调用最多等 8 秒（twilio_rest.ts）
@@ -27,12 +27,14 @@ import type { CallStatus, TwilioApi } from "./twilio_rest.ts";
 export interface PhoneCfg {
   /** account_sid、auth_token、picked_number（可选 fallback_url）的 env 文件 */
   envFile: string;
-  /** 能打进来、能打给的号（E.164）。hh speech call 不给号就打第一个。现在这些号都当主人（第二步再分人） */
+  /** 能打进来、能打给的号：写 E.164，带 +（#0103b：认主人按整号相等，不写 + 的本地写法只靠规范化碰运气）。hh speech call 不给号就打第一个。现在这些号都当主人（第二步再分人） */
   allow: string[];
   /** 隧道关着时号码的 VoiceUrl 和 VoiceFallbackUrl：Twilio 那边托管的 TwiML（说一句再挂）。不给 = env 文件里的 fallback_url */
   fallbackUrl?: string;
   /** 一小时最多拨几次（防循环拨号）；不给 = 3 */
   callsPerHour?: number;
+  /** #0103b: the door stays open: hhd keeps the tunnel up from start and anyone may ring in (known numbers as who they are, the rest as strangers). Default on; false = the tunnel opens when a call needs it and only allow rings in */
+  alwaysOn?: boolean;
 }
 
 /** 网页、电话各一种：会话的前端那一头 */
@@ -71,6 +73,8 @@ const QUIET_MS = 20_000;
  * 自己新开的隧道：从外面真连得通（GET /call 连着两次回 200）才改 VoiceUrl、拨号。大约 1 秒一次、最多 20 次（约 20 秒）
  * （#0134：11-28 07:52 cloudflared 报了地址 0.4 秒就拨，Twilio 来要 TwiML 得了 502，转了兜底，他听到一串乱码）
  */
+/** #0103b: the waits before pointing the number again after Twilio refused or did not answer (the last one stays) */
+const POINT_RETRY_MS: readonly number[] = [30_000, 60_000, 120_000, 300_000];
 const REACH_EVERY_MS = 1_000;
 const REACH_TRIES = 20;
 const REACH_WAIT_MS = 5_000;
@@ -213,6 +217,8 @@ export interface PhoneDeps {
   /** 隧道关着时号码的 VoiceUrl / VoiceFallbackUrl，外拨的 FallbackUrl（必须有，phoneFrom 核过） */
   fallbackUrl: string;
   callsPerHour?: number;
+  /** #0103b: any number may ring in (who it is is told afterwards, #0165); false = only allow */
+  anyone?: boolean;
   now: () => number;
   log: Pick<Logger, "info" | "warn">;
   sleep?: (ms: number) => Promise<void>;
@@ -229,7 +235,7 @@ export function phoneFrom(cfg: PhoneCfg, log: Pick<Logger, "info" | "warn">, o: 
   let fallback = cfg.fallbackUrl ?? "";
   try { const c = api.creds(); fallback ||= c.fallbackUrl; } catch (e) { log.warn("voice twilio: phone off, the env file is unreadable", { error: String(e).slice(0, 200) }); return null; }
   if (!/^https:\/\//.test(fallback)) { log.warn("voice twilio: phone off, no https fallback url (speech.voice.phone.fallbackUrl or fallback_url in the env file)"); return null; }
-  return new Phone({ api, allow: cfg.allow ?? [], fallbackUrl: fallback, ...(cfg.callsPerHour ? { callsPerHour: cfg.callsPerHour } : {}), now: Date.now, log, ...(o.sleep ? { sleep: o.sleep } : {}) });
+  return new Phone({ api, allow: cfg.allow ?? [], fallbackUrl: fallback, ...(cfg.callsPerHour ? { callsPerHour: cfg.callsPerHour } : {}), anyone: cfg.alwaysOn !== false, now: Date.now, log, ...(o.sleep ? { sleep: o.sleep } : {}) });
 }
 
 export class Phone {
@@ -247,6 +253,9 @@ export class Phone {
   private pointed: { base: string; done: Promise<void> } | null = null;
 
   get api(): TwilioApi { return this.d.api; }
+
+  /** #0103b: from now on only allow rings in (the door is not open without a way to tell who rings) */
+  restrict(): void { this.d.anyone = false; }
 
   constructor(d: PhoneDeps) {
     this.d = d;
@@ -271,6 +280,24 @@ export class Phone {
     return done;
   }
 
+  /**
+   * #0103b: a tunnel that is kept up came up on a new address: point the number at it, again after a wait while the Twilio call fails
+   * (a number left on the last address is a number nobody can ring); stops when the tunnel is no longer that one
+   */
+  async publish(base: string, current: () => boolean): Promise<void> {
+    const sleep = this.d.sleep ?? ((ms: number) => new Promise<void>((r) => { setTimeout(r, ms).unref(); }));
+    for (let i = 0; current(); i++) {
+      try { await this.point(base); return; } catch { /* point() has logged it */ }
+      await sleep(POINT_RETRY_MS[Math.min(i, POINT_RETRY_MS.length - 1)]!);
+    }
+  }
+
+  /** #0103b: a new address answers from outside (two in a row, about 20 s at most) */
+  reachable(base: string): Promise<boolean> { return this.reached(base); }
+
+  /** #0103b: one check that the address still answers from outside */
+  probe(base: string): Promise<boolean> { return (this.d.reach ?? reachByAuthority)(`${base}/call`); }
+
   /** 隧道关了（还有 hhd 开机时：上回崩了可能还指着死隧道，review0133 ①）：VoiceUrl 改回兜底 */
   unpoint(): Promise<void> {
     this.pointed = null;
@@ -292,7 +319,7 @@ export class Phone {
   streamStarted(callSid: string): void { this.live.add(callSid); }
 
   /** POST /twilio/voice */
-  voice(a: VoiceAsk): { status: number; xml: string } {
+  voice(a: VoiceAsk): { status: number; xml: string; accepted?: { out: boolean; peer: string } } {
     if (!a.base) return { status: 503, xml: "" };
     let creds;
     try { creds = this.d.api.creds(); } catch (e) { this.d.log.warn("voice twilio: credentials unreadable", { error: String(e).slice(0, 200) }); return { status: 503, xml: "" }; }
@@ -303,7 +330,7 @@ export class Phone {
     const dir = a.params.get("Direction") ?? "", from = normNumber(a.params.get("From") ?? ""), to = normNumber(a.params.get("To") ?? ""), callSid = a.params.get("CallSid") ?? "";
     const out = dir.startsWith("outbound");
     const mine = out ? this.outbound.get(callSid) : undefined;
-    const ok = out ? mine !== undefined && mine.until > this.d.now() && mine.to === to : dir === "inbound" && this.allow.includes(from) && to === normNumber(creds.number);
+    const ok = out ? mine !== undefined && mine.until > this.d.now() && mine.to === to : dir === "inbound" && (this.d.anyone === true || this.allow.includes(from)) && to === normNumber(creds.number);
     if (!ok) {
       this.d.log.warn("voice twilio: call refused", { direction: dir.slice(0, 20), from: maskNumber(from), to: maskNumber(to) });
       return { status: 200, xml: twiml(out ? "<Hangup/>" : "<Reject/>") };
@@ -318,7 +345,8 @@ export class Phone {
     this.tokens.set(token, { callSid, until: this.d.now() + TOKEN_MS, out, peer: out ? to : from });   // #0165: the far end's number: who it is
     this.d.log.info("voice twilio: answering", { direction: out ? "outbound" : "inbound", who: maskNumber(out ? to : from) });
     const ws = `${a.base.replace(/^https:/, "wss:")}/twilio/ws/${token}`;
-    return { status: 200, xml: twiml(`${a.tight ? say(B.speech.phone.sayWait) : ""}<Connect><Stream url="${xmlAttr(ws)}"/></Connect>`) };
+    // accepted (#0177): the voice server gets the call ready (worker, speech-to-text, line) before this answer goes back; Twilio keeps ringing till then
+    return { status: 200, xml: twiml(`${a.tight ? say(B.speech.phone.sayWait) : ""}<Connect><Stream url="${xmlAttr(ws)}"/></Connect>`), accepted: { out, peer: out ? to : from } };
   }
 
   /** WS 握手上的令牌：用一次就作废。outbound = 她打出去的（#0134：会话等他先开口） */
@@ -356,7 +384,7 @@ export class Phone {
   }
 
   /** hh speech call：开隧道、改 VoiceUrl、拨；等到接了、没接或者 40 秒，hhd 里接着盯 */
-  async dial(t: TunnelCtl, o: { to?: string; busy: boolean; lineOn: boolean }): Promise<DialResult> {
+  async dial(t: TunnelCtl, o: { to?: string; busy: boolean; lineOn: boolean; preload?: (to: string) => Promise<void> }): Promise<DialResult> {
     const to = normNumber(o.to ?? this.allow[0] ?? "");
     if (!to || !this.allow.includes(to)) return { ok: false, why: "not-allowed" };
     if (!o.lineOn) return { ok: false, why: "off" };
@@ -369,6 +397,8 @@ export class Phone {
     this.dials.push(now);
     const release = (): DialResult | null => { this.dialing = false; this.dials.pop(); return null; };
     let sid: string, base: string;
+    // #0177: the call's voice (worker, speech-to-text, line) is made ready while the tunnel comes up; the number is not dialled before it is
+    const ready = o.preload ? o.preload(to).catch((e: unknown) => { this.d.log.warn("voice twilio: the call was not made ready before dialling", { error: String(e).slice(0, 200) }); }) : Promise.resolve();
     const reused = t.url !== null;
     const drop = async (why: string): Promise<boolean> => {
       if (reused || !t.waiting || t.url !== base) return false;
@@ -384,6 +414,7 @@ export class Phone {
         return release() ?? { ok: false, why: "tunnel", detail: `${base}/call did not answer 200 twice in a row within ${REACH_TRIES} s` };
       }
       try { await this.point(base); } catch (e) { await drop("no-url"); return release() ?? { ok: false, why: "url", detail: String(e).slice(0, 200) }; }
+      await ready;
       try { sid = await this.d.api.dial({ to, url: `${base}/twilio/voice`, fallback: this.d.fallbackUrl, timeout: RING_S, timeLimit: TIME_LIMIT_S }); } catch (e) { await drop("dial-failed"); this.dialing = false; return { ok: false, why: "dial", detail: String(e).slice(0, 200) }; }
     } catch (e) {
       this.dialing = false;

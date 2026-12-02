@@ -23,7 +23,7 @@ import { handle } from "../src/control.ts";
 import { B } from "../src/lang/index.ts";
 import { Logger } from "../src/log.ts";
 import type { LogRecord } from "../src/log.ts";
-import { startVoiceServer, workerConfigFor } from "../src/voice/server.ts";
+import { PRELOAD_KEEP_MS, PRELOAD_MAX_MS, startVoiceServer, workerConfigFor } from "../src/voice/server.ts";
 import { Phone, TwilioStream, maskNumber, reachByAuthority, signatureOk, twilioSignature } from "../src/voice/twilio.ts";
 import type { TunnelCtl } from "../src/voice/twilio.ts";
 import { readCreds, twilioApi, DEFAULT_API_BASE } from "../src/voice/twilio_rest.ts";
@@ -384,7 +384,7 @@ async function until(ok: () => boolean, ms = 3_000): Promise<void> {
   assert.ok(ok(), "timed out");
 }
 
-async function phoneServer(o: { statuses?: Array<CallStatus | Error>; phone?: boolean; greet?: boolean; greetCache?: { next(): { text: string; pcm: Buffer | null }; save(text: string, pcm: Buffer): void }; sleep?: () => Promise<void> } = {}) {
+async function phoneServer(o: { keep?: boolean; alwaysOnNoWho?: boolean; anyone?: boolean; statuses?: Array<CallStatus | Error>; phone?: boolean; greet?: boolean; greetCache?: { next(): { text: string; pcm: Buffer | null }; save(text: string, pcm: Buffer): void }; sleep?: () => Promise<void> } = {}) {
   const t = makeBrain({ speech: { enabled: true, keyFile } });
   const workers: Worker[] = [];
   const made: unknown[] = [];
@@ -392,9 +392,11 @@ async function phoneServer(o: { statuses?: Array<CallStatus | Error>; phone?: bo
   const { out, log } = logs();
   const srv = await startVoiceServer({
     port: 0, line: () => t.brain.speechLine(), makeWorker: (m) => { made.push(m); const w = new Worker(); workers.push(w); return w; }, loadTight: () => false, now: Date.now, pollMs: 60_000, log,
-    tunnel: { stateDir: mkdtempSync(join(tmpdir(), "hh-twilio-state-")), bin: [process.execPath, FAKE_CLOUDFLARED], later: () => {} },
+    tunnel: { stateDir: mkdtempSync(join(tmpdir(), "hh-twilio-state-")), bin: [process.execPath, FAKE_CLOUDFLARED], later: () => {}, ...(o.keep ? { backoffMs: [50], healthMs: 60_000 } : {}) },
+    ...(o.keep ? { alwaysOn: true, whoIs: () => ({ name: "stranger", owner: false }) } : {}),
+    ...(o.alwaysOnNoWho ? { alwaysOn: true } : {}),
     ...(o.greet ? { greet: true } : {}), ...(o.greetCache ? { greetCache: o.greetCache } : {}),
-    ...(o.phone === false ? {} : { phone: new Phone({ api, allow: [OWNER], fallbackUrl: FALLBACK, now: Date.now, log, sleep: o.sleep ?? (async () => {}), reach: async () => true }) }),
+    ...(o.phone === false ? {} : { phone: new Phone({ api, allow: [OWNER], fallbackUrl: FALLBACK, ...(o.keep || o.anyone ? { anyone: true } : {}), now: Date.now, log, sleep: o.sleep ?? (async () => {}), reach: async () => true }) }),
   });
   return { t, srv, workers, calls, out, made, local: `http://127.0.0.1:${srv.port}` };
 }
@@ -419,7 +421,8 @@ test("twilio through the voice server: a signed call from the owner, its stream 
     await new Promise((res) => ws.on("open", res));
     ws.send(JSON.stringify({ event: "connected", protocol: "Call", version: "1.0.0" }));
     ws.send(JSON.stringify(START(inbound().CallSid)));
-    await until(() => workers.length === 1 && srv.active);
+    // the worker is made when the number rings (#0177): the call is up when it is answered, which is when the session has taken it
+    await until(() => workers.length === 1 && srv.active && out.some((x) => x.msg === "voice call answered"));
     ws.send(JSON.stringify({ event: "media", media: { track: "inbound", payload: Buffer.alloc(160, 0xff).toString("base64") } }));
     await until(() => workers[0]!.heard.length === 1);
     assert.equal(workers[0]!.heard[0]!.length, 640);
@@ -801,4 +804,248 @@ test("twilio REST (#0147): Basic uses api_key_sid:api_key_secret when both are i
   const sig = twilioSignature(TOKEN, "https://x.example/a", new URLSearchParams({ A: "1" }));
   assert.ok(signatureOk(TOKEN, "https://x.example/a", new URLSearchParams({ A: "1" }), sig));
   assert.ok(!signatureOk("fake-secret", "https://x.example/a", new URLSearchParams({ A: "1" }), sig));
+});
+
+// ---- #0103b: the door stays open (speech.voice.phone.alwaysOn) ----
+const phoneAny = (api: TwilioApi, o: { anyone?: boolean; sleep?: (ms: number) => Promise<void>; reach?: (u: string) => Promise<boolean> } = {}) =>
+  new Phone({ api, allow: [OWNER], fallbackUrl: FALLBACK, ...(o.anyone ? { anyone: true } : {}), now: Date.now, log: logs().log, sleep: o.sleep ?? (async () => {}), reach: o.reach ?? (async () => true) });
+
+test("#0103b: with the door open a number that is not on allow is answered, and its number goes with the token as who rang; with it closed it is still turned away", async () => {
+  const open = phoneAny(fakeApi().api, { anyone: true });
+  const r = open.voice(ask(BASE, inbound(STRANGER)));
+  assert.match(r.xml, /<Connect><Stream/);
+  const tok = /\/twilio\/ws\/([0-9a-f]{32})"/.exec(r.xml)![1]!;
+  assert.equal(open.takeToken(tok)?.peer, STRANGER);
+  assert.match(phoneAny(fakeApi().api).voice(ask(BASE, inbound(STRANGER))).xml, /<Reject\/>/, "door closed: as before");
+  // the rest of the checks stay: a bad signature, someone else's account, a call to another number
+  assert.equal(open.voice(ask(BASE, inbound(STRANGER), { token: "wrong" })).status, 403);
+  assert.match(open.voice(ask(BASE, inbound(STRANGER, "+6199999999"))).xml, /<Reject\/>/, "not our number");
+  assert.match(open.voice(ask(BASE, inbound(STRANGER), { lineOn: false })).xml, /<Reject reason="busy"\/>/);
+  // a call that she made is still only the one she dialled
+  assert.match(open.voice(ask(BASE, { CallSid: CALL_OUT, Direction: "outbound-api", From: OURS, To: STRANGER })).xml, /<Hangup\/>/);
+});
+
+test("#0103b: publish() points the number at a new address only once it is known to answer; Twilio failing is tried again until it works; it stops when the tunnel has moved on", async () => {
+  const { api, calls } = fakeApi();
+  let fail = 2;
+  const real = api.setVoiceUrl;
+  api.setVoiceUrl = async (...a) => { if (fail-- > 0) throw new Error("twilio POST: 503"); await real(...a); };
+  const slept: number[] = [];
+  const p = phoneAny(api, { sleep: async (ms) => { slept.push(ms); } });
+  await p.publish(BASE, () => true);
+  assert.deepEqual(slept, [30_000, 60_000], "waits grow");
+  assert.deepEqual(calls.filter((c) => c.what === "url").map((c) => c.args[0]), [`${BASE}/twilio/voice`]);
+  // the tunnel moved on while it kept failing: no more tries at the old address
+  const { api: api2, calls: calls2 } = fakeApi();
+  api2.setVoiceUrl = async () => { throw new Error("twilio POST: 503"); };
+  let live = true, tries = 0;
+  await phoneAny(api2, { sleep: async () => { if (++tries >= 2) live = false; } }).publish(BASE, () => live);
+  assert.equal(tries, 2);
+  assert.equal(calls2.length, 0);
+});
+
+test("#0103b: reachable() asks for two good answers in a row, probe() asks once", async () => {
+  const seen: string[] = [];
+  const p = phoneAny(fakeApi().api, { reach: async (u) => { seen.push(u); return true; } });
+  assert.equal(await p.reachable(BASE), true);
+  assert.deepEqual(seen, [`${BASE}/call`, `${BASE}/call`]);
+  seen.length = 0;
+  assert.equal(await p.probe(BASE), true);
+  assert.deepEqual(seen, [`${BASE}/call`]);
+});
+
+function keptServer(o: { statuses?: Array<CallStatus | Error>; sleep?: () => Promise<void> } = {}) {
+  return phoneServer({ ...o, keep: true });
+}
+
+test("#0103b through the voice server: alwaysOn opens the tunnel at start and points the number at it, a stranger's call is answered, its hang-up leaves the tunnel and the number as they were, hhd is free to restart while idle", async () => {
+  const { srv, calls, out, workers, local } = await keptServer();
+  try {
+    await until(() => calls.some((c) => c.what === "url" && /^https:\/\/fake-\d+\.trycloudflare\.com\/twilio\/voice$/.test(String(c.args[0]))));
+    const url = String(calls.filter((c) => c.what === "url").at(-1)!.args[0]).replace("/twilio/voice", "");
+    assert.equal(srv.active, false, "idle: hhd may restart");
+    assert.equal(await srv.openPublic(), url, "--public and the call use the same tunnel");
+    const { params, signature } = signed(url, "/twilio/voice", inbound(STRANGER));
+    const r = await fetch(`${local}/twilio/voice`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": signature }, body: params.toString() });
+    const token = /\/twilio\/ws\/([0-9a-f]{32})"/.exec(await r.text())![1]!;
+    const ws = new WebSocket(`${local.replace("http", "ws")}/twilio/ws/${token}`);
+    await new Promise((res) => ws.on("open", res));
+    ws.send(JSON.stringify(START(inbound(STRANGER).CallSid)));
+    await until(() => workers.length === 1 && out.some((x) => x.msg === "voice call answered"));
+    assert.equal(srv.active, true, "in a call");
+    ws.close();
+    await until(() => srv.active === false);
+    await new Promise((res) => setTimeout(res, 100));
+    assert.equal(await srv.openPublic(), url, "the same tunnel after the hang-up");
+    assert.equal(calls.filter((c) => c.what === "url").length, 2, "boot back-to-fallback, then the tunnel's; nothing after the call");
+    assert.equal(calls.filter((c) => c.what === "url").at(-1)!.args[0], `${url}/twilio/voice`);
+  } finally { await srv.close(); }
+  assert.equal(calls.filter((c) => c.what === "url").at(-1)!.args[0], FALLBACK, "hhd closing puts the number back on the fallback");
+});
+
+test("#0103b through the voice server: hh speech call uses the kept tunnel, it does not open another", async () => {
+  const { srv, calls } = await keptServer({ statuses: ["ringing"], sleep: pollsThen(1) });
+  try {
+    await until(() => calls.some((c) => c.what === "url" && String(c.args[0]).includes("trycloudflare")));
+    const url = await srv.openPublic();
+    void srv.call();
+    await until(() => calls.some((c) => c.what === "dial"));
+    assert.equal((calls.find((c) => c.what === "dial")!.args[0] as { url: string }).url, `${url}/twilio/voice`);
+    assert.equal(await srv.openPublic(), url);
+  } finally { await srv.close(); }
+});
+
+async function ringsIn(local: string, base: string, from: string): Promise<string> {
+  const { params, signature } = signed(base, "/twilio/voice", inbound(from));
+  const r = await fetch(`${local}/twilio/voice`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": signature }, body: params.toString() });
+  return r.text();
+}
+
+test("#0103b (review0103b): alwaysOn without anything to tell who rings: the door stays shut (warned), no tunnel at start, a stranger is turned away", async () => {
+  const { srv, calls, out, local } = await phoneServer({ alwaysOnNoWho: true, anyone: true });
+  try {
+    assert.ok(out.some((x) => x.level === "warn" && /alwaysOn/.test(String(x.msg))), JSON.stringify(out.map((x) => x.msg)));
+    await new Promise((res) => setTimeout(res, 150));
+    assert.equal(calls.filter((c) => c.what === "url").length, 1, "only the back-to-fallback at start; no tunnel was opened");
+    const url = await srv.openPublic();   // a tunnel by hand (hh speech link --public) is the old on-demand one
+    await until(() => calls.filter((c) => c.what === "url").length === 2);
+    assert.match(await ringsIn(local, url, STRANGER), /<Reject\/>/);
+    assert.match(await ringsIn(local, url, OWNER), /<Connect><Stream/, "a number on allow still rings in");
+  } finally { await srv.close(); }
+});
+
+test("#0103b (review0103b): alwaysOn false: no tunnel at start, the tunnel is the on-demand one (it counts as busy until answered), a stranger is turned away", async () => {
+  const { srv, calls, local } = await phoneServer({ anyone: true });   // a Phone built open, a server not told alwaysOn: it is shut
+  try {
+    await new Promise((res) => setTimeout(res, 150));
+    assert.equal(calls.filter((c) => c.what === "url").length, 1, "nothing opened at start");
+    assert.equal(srv.active, false);
+    const url = await srv.openPublic();
+    assert.equal(srv.active, true, "up and not answered: busy, as before");
+    await until(() => calls.filter((c) => c.what === "url").length === 2);
+    assert.match(await ringsIn(local, url, STRANGER), /<Reject\/>/);
+  } finally { await srv.close(); }
+});
+
+test("#0103b: what hh speech link --public and a ringing call say follows the switch: kept = the door stays open, not kept = the old closing words", async () => {
+  const kept = await phoneServer({ keep: true });
+  try {
+    const r = await handle(kept.t.brain, { cmd: "speech", action: "link", public: true }) as string;
+    assert.match(r, /一直开着|stays open/);
+    assert.doesNotMatch(r, /10 分钟没人接|unanswered/);
+    assert.equal(kept.srv.kept, true);
+  } finally { await kept.srv.close(); }
+  const old = await phoneServer({});
+  try {
+    const r = await handle(old.t.brain, { cmd: "speech", action: "link", public: true }) as string;
+    assert.match(r, /10 分钟没人接|unanswered/);
+    assert.doesNotMatch(r, /一直开着|stays open/);
+    assert.equal(old.srv.kept, false);
+  } finally { await old.srv.close(); }
+  assert.match(B.speech.phone.ringingKept, /一直开着|stays open/);
+  assert.match(B.speech.phone.ringing, /自己关隧道|closes the tunnel/);
+});
+
+
+// ---- #0177 (12-02 19:2x: the first seven or eight seconds of a call he could not be heard): the call is made ready before it is answered or dialled ----
+
+/** a worker whose model load is done when the test says so */
+class LateWorker extends Worker {
+  open: (v: { load_ms: number }) => void = () => {};
+  override readonly ready: Promise<{ load_ms: number }> = new Promise((res) => { this.open = res; });
+}
+
+/** a phone server whose workers load late; `shrink` makes the two preload waits short (the test's own clock for them) */
+async function lateServer(o: { shrink?: boolean; statuses?: Array<CallStatus | Error> } = {}) {
+  const t = makeBrain({ speech: { enabled: true, keyFile } });
+  const workers: LateWorker[] = [];
+  const { api, calls } = fakeApi(o.statuses ? { statuses: o.statuses } : {});
+  const { out, log } = logs();
+  const srv = await startVoiceServer({
+    port: 0, line: () => t.brain.speechLine(), makeWorker: () => { const w = new LateWorker(); workers.push(w); return w; }, loadTight: () => false, now: Date.now, pollMs: 60_000, log,
+    later: (fn, ms) => { setTimeout(fn, o.shrink && (ms === PRELOAD_MAX_MS || ms === PRELOAD_MAX_MS + PRELOAD_KEEP_MS) ? 150 : ms).unref(); },
+    tunnel: { stateDir: mkdtempSync(join(tmpdir(), "hh-twilio-state-")), bin: [process.execPath, FAKE_CLOUDFLARED], later: () => {} },
+    phone: new Phone({ api, allow: [OWNER], fallbackUrl: FALLBACK, now: Date.now, log, sleep: async () => {}, reach: async () => true }),
+  });
+  return { t, srv, workers, calls, out, local: `http://127.0.0.1:${srv.port}` };
+}
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+async function ring(local: string, url: string, fields: Record<string, string>): Promise<Response> {
+  const { params, signature } = signed(url, "/twilio/voice", fields);
+  return fetch(`${local}/twilio/voice`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": signature }, body: params.toString() });
+}
+
+test("#0177: a call ringing in is answered only once its worker is loaded; the stream that comes takes that same worker", async () => {
+  const { srv, workers, calls, out, local } = await lateServer();
+  try {
+    const url = await srv.openPublic();
+    await until(() => calls.some((c) => c.what === "url" && c.args[0] === `${url}/twilio/voice`));
+    const asked = ring(local, url, inbound());
+    await until(() => workers.length === 1);   // the worker starts when the number rings, not when it is answered
+    assert.equal(await Promise.race([asked.then(() => "answered"), sleep(200).then(() => "still ringing")]), "still ringing", "no TwiML while the worker loads");
+    workers[0]!.open({ load_ms: 4_000 });
+    const r = await asked;
+    const token = /\/twilio\/ws\/([0-9a-f]{32})"/.exec(await r.text())![1]!;
+    const pre = out.find((x) => x.msg === "voice preload");
+    assert.ok(pre && pre.late === false && pre.outbound === false && typeof pre.ms === "number", JSON.stringify(pre));
+    assert.equal(out.some((x) => x.msg === "voice call answered"), false, "ready is not yet answered");
+    const ws = new WebSocket(`${local.replace("http", "ws")}/twilio/ws/${token}`);
+    await new Promise((res) => ws.on("open", res));
+    ws.send(JSON.stringify(START(inbound().CallSid)));
+    await until(() => out.some((x) => x.msg === "voice call ready"));
+    assert.equal(workers.length, 1, "the answered call took the worker made ready, not a second one");
+    assert.ok(out.some((x) => x.msg === "voice call answered" && x.via === "phone"));
+    ws.send(JSON.stringify({ event: "stop" }));
+    await until(() => workers[0]!.closed && !srv.active);
+  } finally { await srv.close(); }
+});
+
+test("#0177: a worker not loaded in the wait is not waited for any longer: the call is answered as before and the late one is logged", async () => {
+  const { srv, workers, calls, out, local } = await lateServer({ shrink: true });
+  try {
+    const url = await srv.openPublic();
+    await until(() => calls.some((c) => c.what === "url" && c.args[0] === `${url}/twilio/voice`));
+    const r = await ring(local, url, inbound());   // the worker never comes ready
+    assert.equal(r.status, 200);
+    assert.match(await r.text(), /<Connect><Stream /);
+    const pre = out.find((x) => x.msg === "voice preload");
+    assert.ok(pre && pre.late === true, JSON.stringify(pre));
+  } finally { await srv.close(); }
+});
+
+test("#0177: while one call is made ready a second ring is turned away busy, and a call made ready that no stream comes to is let go (worker closed, line free)", async () => {
+  const { srv, workers, calls, out, local } = await lateServer({ shrink: true });
+  try {
+    const url = await srv.openPublic();
+    await until(() => calls.some((c) => c.what === "url" && c.args[0] === `${url}/twilio/voice`));
+    const first = ring(local, url, inbound());
+    await until(() => workers.length === 1);
+    const second = await ring(local, url, { ...inbound(), CallSid: `CA${"d".repeat(32)}` });
+    assert.match(await second.text(), /<Reject reason="busy"\/>/);
+    assert.equal(workers.length, 1, "the second ring started no worker");
+    await first;
+    await until(() => workers[0]!.closed);   // the caller hung up while it rang: nobody takes it
+    assert.ok(out.some((x) => x.msg === "voice preload: let go" && x.why === "unclaimed"));
+    const again = await ring(local, url, inbound());   // the door is free again: not busy
+    assert.match(await again.text(), /<Connect><Stream /);
+    assert.equal(workers.length, 2);
+  } finally { await srv.close(); }
+});
+
+test("hh speech call (#0177): the number is dialled only after the call's worker is loaded; one not picked up lets what was made ready go", async () => {
+  const { t, srv, workers, calls, out } = await lateServer({ statuses: ["ringing", "no-answer"] });
+  try {
+    const done = handle(t.brain, { cmd: "speech", action: "call" });
+    await until(() => workers.length === 1);   // started with the tunnel, before dialling
+    await until(() => calls.some((c) => c.what === "url"));   // the tunnel is up and the number pointed at it…
+    await sleep(200);
+    assert.equal(calls.filter((c) => c.what === "dial").length, 0, "…and still not dialled: the worker is loading");
+    workers[0]!.open({ load_ms: 4_000 });
+    assert.equal(await done, B.speech.phone.notAnswered(B.speech.phone.ended("no-answer"), true));
+    assert.equal(calls.filter((c) => c.what === "dial").length, 1);
+    const pre = out.find((x) => x.msg === "voice preload");
+    assert.ok(pre && pre.outbound === true && pre.late === false, JSON.stringify(pre));
+    await until(() => workers[0]!.closed && !srv.active);
+    assert.ok(out.some((x) => x.msg === "voice preload: let go" && x.why === "not-dialled"));
+  } finally { await srv.close(); }
 });

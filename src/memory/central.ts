@@ -208,6 +208,18 @@ export class CentralMemory {
     ).map(toEntry);
   }
 
+  /**
+   * 事实核对找出处用（#0125）：这个脑区 sinceTs 到 untilTs 之间的动作、结果，加上 inputSrc（外界）来的话，最多取最新的 limit 条。
+   * 跟 actsMentioning 一样只扫编号靠后的（按 ts 扫整张表要三百多毫秒，这里在发送前同步跑）
+   */
+  sourcesSince(owner: string, sinceTs: number, untilTs: number, limit: number, inputSrc: string): Entry[] {
+    return all<RawRow>(
+      this.db,
+      `SELECT * FROM (SELECT * FROM central WHERE seq > COALESCE((SELECT seq FROM central WHERE ts < ? ORDER BY seq DESC LIMIT 1), 0) AND ts >= ? AND ts <= ? AND ((src = ? AND kind IN ('act', 'result')) OR (src = ? AND kind = 'input')) ORDER BY seq DESC LIMIT ?) ORDER BY seq`,
+      sinceTs, sinceTs, untilTs, owner, inputSrc, limit,
+    ).map(toEntry);
+  }
+
   lastSeq(): number {
     const r = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS n FROM central").get() as { n: number };
     return Number(r.n);

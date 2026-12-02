@@ -293,7 +293,8 @@ export const PROMPT_FIXTURES = {
   // 名单里认得的人给名字，认不出的给原样的发送目标
   finalReplyHeld: [["老林", 90, "院子里那批樟木都收进棚子了\n\n油布也盖好了", "想起来的笔记：\n· 没看过就说收好了：先去棚子里看一眼"]],
   heldBehind: [["老林"], ["+00 000 0002"]],
-  claimNote: [[{ words: ["多半是"], who: "老林", checks: [] }, ""], [{ words: ["是因为", "原因是"], who: null, checks: ["Bash tail -5 /tmp/cf-call.log", "Read /home/role/w/棚子.md"] }, "想起来的笔记：没看过就说收好了：先去棚子里看一眼"]],
+  claimNote: [[{ words: [], who: null, checks: [], facts: ["110", "诺贝尔"], level: "hold" }, ""], [{ words: [], who: null, checks: [], fixed: true }, ""], [{ words: ["多半是"], who: "老林", checks: [] }, ""], [{ words: ["是因为", "原因是"], who: null, checks: ["Bash tail -5 /tmp/cf-call.log", "Read /home/role/w/棚子.md"] }, "想起来的笔记：没看过就说收好了：先去棚子里看一眼"]],
+  factHint: [["老林", ["诺贝尔", "两千年"]]],
   claimHeld: [[{ words: ["弄完了"], who: "老林", checks: [] }, ""], [{ words: ["多半是"], who: "老林", checks: ["Bash ls ~/w"] }, "想起来的笔记：没看过就说收好了：先去棚子里看一眼"]],
   finalClaimHeld: [["老林", 90, "多半是昨晚的雨把油布吹开了", "你说了「多半是」，这一轮（从 老林 那条起）没查过它。查一下，或者写拿不准。"]],
   // 谁要做的四种（有原话有人、有原话没人、没原话有人、自己的）；估没估、跟进、卡住（给了、null、没写）、上次还差、笔记、聊天（有、只有空白、没有）、记录空不空

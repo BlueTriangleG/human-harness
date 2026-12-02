@@ -229,3 +229,19 @@ test("#0165 keyterms: the worker is sent the words (the config's alone when hhd 
   assert.deepEqual(workerConfigFor(vc, dir, true, ["阿甲", "小贝"]).asrKeyterms, ["阿甲", "小贝"]);
   assert.deepEqual(workerConfigFor(speechCfg({}).voice, dir, false).asrKeyterms, []);
 });
+
+// #0103b (review0103b): anyone may ring in, so "the owner's number" is the whole number: not its last nine digits
+// (the numbers are put together here from short pieces: no long number is written out in the file)
+test("#0103b who: a number on phone.allow is the owner's by the whole number (written with spaces, 00, +61 0 or a local 0 all alike); the same last nine digits under another country are a stranger", () => {
+  const body = ["555", "00", "111"].join("");   // 8 digits
+  const at = (head: string) => head + body;
+  const who = (allow: string, caller: string) => phone({ voice: { phone: { allow: [allow] } } }).brain.whoIsNumber(caller);
+  const caller = at("+61");
+  for (const a of [at("+61"), `+61 ${body.slice(0, 3)} ${body.slice(3)}`, at("0061"), at("+61 0"), at("0"), `+61-${body.slice(0, 4)}-${body.slice(4)}`]) assert.equal(who(a, caller).owner, true, a);
+  const other = who(at("+61"), at("+44"));   // another country, the rest the same
+  assert.equal(other.owner, false);
+  assert.equal(other.via, "unknown");
+  assert.equal(who(at("+61"), at("+1")).owner, false);
+  assert.equal(who(at("+61"), at("+61").replace(/.$/, "2")).owner, false);
+  assert.equal(who(at("+61"), at("+610")).owner, true, "+61 0… is +61…");
+});

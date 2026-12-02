@@ -247,3 +247,112 @@ test("--public: a browser from the tunnel's own address gets in while it is up a
     assert.equal(await auth(m[1]!, code), 403, "a closed tunnel's address is refused");
   } finally { await srv.close(); }
 });
+
+// ---- #0103b: keep mode (speech.voice.phone.alwaysOn): hhd opens the tunnel at start and keeps it up ----
+import { makeTunnel } from "../src/voice/tunnel.ts";
+import type { Tunnel, TunnelOpts } from "../src/voice/tunnel.ts";
+
+function keeper(o: Partial<TunnelOpts> = {}) {
+  const stateDir = mkdtempSync(join(tmpdir(), "hh-tunnel-keep-"));
+  const ups: string[] = [], closes: Array<[string, string]> = [], timers: unknown[] = [], logs: LogRecord[] = [];
+  const log = new Logger("voice", (r) => { logs.push(r); });
+  const t: Tunnel = makeTunnel(8765, {
+    stateDir, bin: [process.execPath, FAKE], later: (fn, ms) => { timers.push([fn, ms]); }, retryMs: [], backoffMs: [20, 40], healthMs: 15, openWaitMs: 1_000, keep: true,
+    onUp: (u) => { ups.push(u); }, onClose: (u, why) => { closes.push([u, why]); }, ...o,
+  }, log);
+  return { t, stateDir, ups, closes, timers, logs };
+}
+
+test("keep mode: run() opens it on its own, it is not closed by a call ending or by 10 minutes, and it is never 'waiting' (hhd may restart)", async () => {
+  const k = keeper();
+  try {
+    k.t.run();
+    assert.ok(await until(() => k.ups.length === 1));
+    assert.equal(k.t.url, k.ups[0]);
+    assert.equal(k.t.waiting, false);
+    assert.equal(k.timers.length, 0, "no 10 minute timer");
+    const call = {};
+    k.t.answered(call); k.t.ended(call);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(k.t.url, k.ups[0], "still up after a call ended");
+    assert.deepEqual(k.closes, []);
+    assert.equal(await k.t.open(), k.ups[0], "open() gives the one that is up, not another");
+    assert.equal(k.ups.length, 1);
+  } finally { await k.t.close("test"); }
+  assert.deepEqual(k.closes.map((c) => c[1]), ["test"]);
+  assert.equal(alive(pidOf(k.ups[0]!)), false);
+});
+
+test("keep mode: cloudflared dying is started again on a new address after the wait; onClose then onUp", async () => {
+  const k = keeper();
+  try {
+    k.t.run();
+    assert.ok(await until(() => k.ups.length === 1));
+    const first = k.ups[0]!;
+    process.kill(pidOf(first), "SIGKILL");
+    assert.ok(await until(() => k.ups.length === 2), "a new one came up");
+    assert.notEqual(k.ups[1], first);
+    assert.deepEqual(k.closes[0]?.[1], "exited");
+    assert.equal(k.t.url, k.ups[1]);
+  } finally { await k.t.close("test"); }
+});
+
+test("keep mode: one that cloudflared will not give is tried again after growing waits, and comes up once it can", async () => {
+  const k = keeper({ backoffMs: [10, 30] });
+  const home = tunnelHome(k.stateDir);
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(home, "fails"), "3");   // the next three starts exit 1 (the fake takes one off each time)
+  try {
+    k.t.run();
+    assert.ok(await until(() => k.ups.length === 1, 5_000), JSON.stringify(k.logs.map((l) => l.msg)));
+    assert.equal(k.logs.filter((l) => l.msg === "voice tunnel: could not start").length, 3);
+    const waits = k.logs.filter((l) => l.msg === "voice tunnel: starting again").map((l) => l.inMs);
+    assert.deepEqual(waits, [10, 30, 30], "10, 30, then the last wait stays");
+  } finally { await k.t.close("test"); }
+});
+
+test("keep mode: an address that does not answer from outside is not given out, the process is ended, and the next try is used", async () => {
+  let n = 0;
+  const seen: string[] = [];
+  const k = keeper({ verify: async (u) => { seen.push(u); return ++n >= 2; } });
+  try {
+    k.t.run();
+    assert.ok(await until(() => k.ups.length === 1));
+    assert.equal(seen.length, 2);
+    assert.equal(k.ups[0], seen[1], "only the verified one went to onUp");
+    assert.equal(alive(pidOf(seen[0]!)), false, "the unreachable one is gone");
+  } finally { await k.t.close("test"); }
+});
+
+test("keep mode: three probes in a row failing close it for a new one; two do not; none in a call", async () => {
+  let fail = 0, busy = false;
+  const k = keeper({ probe: async () => fail > 0 ? (fail--, false) : true, busy: () => busy, healthFails: 3 });
+  try {
+    k.t.run();
+    assert.ok(await until(() => k.ups.length === 1));
+    fail = 2;   // two misses, then answers: stays
+    await until(() => fail === 0);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(k.ups.length, 1, "two misses do not restart it");
+    busy = true; fail = 100;   // in a call: not probed at all
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(k.ups.length, 1);
+    assert.equal(fail, 100, "not probed in a call");
+    busy = false;   // the call is over: the misses count
+    assert.ok(await until(() => k.ups.length === 2, 3_000), "three misses in a row restarted it");
+    assert.equal(k.closes[0]?.[1], "unreachable");
+  } finally { fail = 0; await k.t.close("test"); }
+});
+
+test("keep mode: after close() it is not started again, and open() before it is up waits for it", async () => {
+  const k = keeper();
+  k.t.run();
+  assert.equal(await k.t.open(), await until(() => k.t.url !== null).then(() => k.t.url));
+  await k.t.close("test");
+  const pid = pidOf(k.ups[0]!);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(k.ups.length, 1);
+  assert.equal(k.t.url, null);
+  assert.equal(alive(pid), false);
+  await assert.rejects(k.t.open(), /not up/);
+});

@@ -128,10 +128,10 @@ export function readKey(file: string): string | null {
  * 电话这一路的内核：直连 API，key 每次现取；递活、挂电话跑完这一轮就结束；一轮被退回时，已经递出去的活在下一句前面说一句
  * （免得它再递一次）
  */
-export function speechDriver(cfg: () => SpeechCfg, client?: () => FastClient): KernelDriver {
+export function speechDriver(cfg: () => SpeechCfg, client?: () => FastClient, fast = false): KernelDriver {
   return new FastDriver({
     ...(client ? { client } : {}),
-    apiKey: () => readKey(cfg().keyFile), thinking: () => cfg().thinking, noFollowUp: ["hand_off", "end_call"],
+    apiKey: () => readKey(cfg().keyFile), thinking: () => cfg().thinking, ...(fast ? { maxTokens: cfg().fast.maxTokens } : {}), truncatedLine: B.speech.fast.truncatedLine, noFollowUp: ["hand_off", "end_call"],
     rolledBack: rolledBackNote,
   });
 }
@@ -580,7 +580,7 @@ export class SpeechLine {
   /** 流式的一轮结束：交给配音的就是念出去了的（被打断的只算播到的），照这个记；断了、被打断，下一句前面说到了哪 */
   private finishStream(t: Turn, ev: Extract<KernelEvent, { type: "turn-end" }>): void {
     const cut = t.cutAt;
-    if (cut === undefined && ev.ok) t.stream!.end(); else t.stream!.stop();   // 断了、被打断：没攒完的那半截不交
+    if (cut === undefined && ev.ok && ev.error !== "truncated") t.stream!.end(); else t.stream!.stop();   // 断了、被打断、被字数上限截断：没攒完的那半截不交（截断的念到最后一个完整分句，句号或逗号为止）
     if (t.narr.held) {   // 最后一段也过完了，还压着「按规矩，」：后面没有了，照原样说（断了、被打断的不说）
       const held = t.narr.held;
       t.narr.held = "";
