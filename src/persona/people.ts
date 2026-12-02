@@ -138,6 +138,7 @@ export class People {
     const senders = this.byName.get(name.trim().toLowerCase());
     if (!senders) return null;
     if (channel === "whatsapp") return senders.find((x) => x.startsWith("+")) ?? null;
+    if (channel === "teams") return senders.find((x) => x.includes("@")) ?? null;
     if (channel === "qqbot") {
       const openid = senders.find((x) => /^[0-9A-F]{32}$/.test(x)) ?? senders.find((x) => /^[0-9a-f]{32}$/i.test(x));
       return openid ? `qqbot:c2c:${openid}` : null;

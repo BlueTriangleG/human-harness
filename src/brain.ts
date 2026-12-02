@@ -3436,7 +3436,7 @@ export class Brain {
     const from = person?.name ?? (m.senderId ? B.brain.inboundStrangerWithId(m.senderId) : B.brain.inboundStranger);
     const tag = relationTag(person);
     const profile = this.profileOf(person);
-    const isChat = m.channel === "qqbot" || m.channel === "whatsapp";
+    const isChat = m.channel === "qqbot" || m.channel === "whatsapp" || m.channel === "teams";
     const replyTo = isChat && m.senderId
       ? { channel: m.channel, target: replyTarget(m.channel, m.senderId, { isGroup: m.isGroup, conversationId: m.conversationId }), ...(m.messageId ? { messageId: m.messageId } : {}), name: from, ...(m.isGroup ? { group: true } : {}) }
       : undefined;

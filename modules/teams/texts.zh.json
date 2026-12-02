@@ -1,0 +1,5 @@
+{
+  "wizardTitle": "Teams",
+  "wizardAbout": "用它自己的 Microsoft 365 账号，在一个 Teams 频道里和人说话。",
+  "wizardHow": "以后再登录它的账号：hh channels add teams，再 hh channels link teams。"
+}

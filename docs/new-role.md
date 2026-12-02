@@ -105,8 +105,8 @@ minutes). What the role wants its owner to know between two of the owner's messa
 the owner next speaks.
 
 A channel is carried by a bridge: one small process per chat app that holds the app's connection and hands messages to
-hhd over a socket in the role's state directory (`docs/contracts/channels.md`). Two bridges exist, WhatsApp and QQ, each
-with a module (`whatsapp`, `qq`) that keeps it running and checks it.
+hhd over a socket in the role's state directory (`docs/contracts/channels.md`). Three bridges exist, WhatsApp, QQ and Teams, each
+with a module (`whatsapp`, `qq`, `teams`) that keeps it running and checks it.
 
 ```sh
 export HH_CONFIG=<dir>/instance.json
@@ -115,6 +115,10 @@ node src/cli.ts channels add qq --app-id <id> --allow <the owner's openid> --own
 # WhatsApp: who may write, then link the role as a new device of the account (a pairing code to type on the phone)
 node src/cli.ts channels add whatsapp --allow +<the owner's number> --owner-id +<the owner's number>
 node src/cli.ts channels link whatsapp --phone +<the role's account number>
+
+# Teams: the channels the role's own Microsoft 365 account is in (see below); any channel's link ("Get link to channel") names the organization
+node src/cli.ts channels add teams --link '<a channel's link>' --client-id <the Entra app's id> --group-allow <name@company> --owner-id <the owner's name@company>
+node src/cli.ts channels link teams                     # a device code: a person signs in as the role's account
 
 node src/cli.ts modules install      # the bridge's packages and its launchd job; the bridge starts
 # restart hhd (launchctl kickstart -k gui/$(id -u)/ai.hh.<id>.hhd), then
@@ -145,6 +149,20 @@ number instead", and type the code. The command waits until the phone accepts, w
 `<state>/channels/whatsapp.auth` (0700) and says what is next. If the code is not typed in time it ends and leaves
 nothing; run it again for a new code. It refuses while the bridge is running (one login, one process) and when a login
 is there already. There is no QR code. An existing login directory put at that path works as well, without linking.
+
+**Teams.** The role needs a Microsoft 365 account of its own (a user with a Teams licence; never the owner's: a post
+would read as the owner's own), a member of the teams it is to be in, and an Entra app in that tenant: single tenant, "Allow
+public client flows" on, no redirect URI or secret, with the delegated permissions `ChannelMessage.Send`,
+`ChannelMessage.Read.All` (admin consent), `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `User.ReadBasic.All`,
+`offline_access`, and `Chat.ReadWrite` for private chats. `channels link teams` prints a link and a code: sign in there as the role's account (its multi-factor
+step is a person's), and it keeps the refresh token in `<state>/channels/teams.auth` (0600). The bridge watches every
+channel of every team the account is in (`team` or `channel` in its own file keeps it to one), each every ten seconds,
+and a team or channel it joins within ten minutes. From the people on `--group-allow`, a post that @mentions the role and replies in threads it is in
+go to the role, which answers in the thread; the channel's other messages go to its gate, as WeChat's do through the
+senses: it is woken for the ones it would care about, and may answer them in their thread. With `--allow` (sign-in names, or `'*'` for anyone in the role's own
+organization) it also reads its private (1:1) chats and answers there; group chats are not read. Only then does it ask
+for `Chat.ReadWrite`: where people may not consent for themselves, an admin grants it to the app, and until then the
+bridge with `--allow` set is down (signed out) while one without it keeps the channel.
 
 `hh setup`, `hh new`, `hh remove`, `hh modules install` and `hh channels add | link | remove` are the operator's
 commands. Run from the role's own session (its shells carry `CLAUDECODE=1`) they are refused with one line asking for

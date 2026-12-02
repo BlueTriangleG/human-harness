@@ -107,18 +107,19 @@ bridge alone needs (the app's login, allow lists, a media directory). Once servi
 `<stateDir>/repair/bridge-<name>.json`; a deploy (with the console, when hhd restarts for it) and a rollback stop it by
 that record, and launchd starts it again on the code then live. From then on an error a library leaves uncaught does not
 end it: it logs the error's kind and code, never its words, and goes on (`keepRunning`). `bridge/whatsapp/` (baileys)
-and `bridge/qq/` (Tencent's QQ bot SDK) are the first two.
+and `bridge/qq/` (Tencent's QQ bot SDK) are the first two; `bridge/teams/` (Microsoft Graph over fetch, no dependencies)
+the third.
 
 What each bridge's own file holds, and what it does that the other does not:
 
-| | `bridge/whatsapp/` | `bridge/qq/` |
-|---|---|---|
-| Own file | `auth` (a baileys login directory), `allowFrom`, `groupAllowFrom`, `media?` | `appId`, `appSecret`, `allowFrom`, `groupAllowFrom`, `markdownSupport?` (default on), `media?` |
-| Who a sender is | the phone number, `+` and digits | the user's openid |
-| Targets | a phone number, or a WhatsApp id (`…@g.us` for a group) | `qqbot:c2c:<openid>`, `qqbot:group:<openid>` |
-| Voice in | the audio file's path | the platform's transcript as the text |
-| `down` | `logged out` | `bad credentials` |
-| Its own rule | one process per login directory | a private message may be answered free of charge for `QQ_REPLY_WINDOW_MS` (`src/channels/qq.ts`), a group message for five minutes, four times each; later sends are rationed by the platform |
+| | `bridge/whatsapp/` | `bridge/qq/` | `bridge/teams/` |
+|---|---|---|---|
+| Own file | `auth` (a baileys login directory), `allowFrom`, `groupAllowFrom`, `media?` | `appId`, `appSecret`, `allowFrom`, `groupAllowFrom`, `markdownSupport?` (default on), `media?` | `tenant` (from any channel's link), `clientId` (an Entra app, public client), `auth` (the login file: the refresh token, 0600), `allowFrom`, `groupAllowFrom`, `team?`, `channel?` (keep to that team or channel), `media?` (where images sent to the role are saved) |
+| Who a sender is | the phone number, `+` and digits | the user's openid | the sign-in name (`name@company`), lower case |
+| Targets | a phone number, or a WhatsApp id (`…@g.us` for a group) | `qqbot:c2c:<openid>`, `qqbot:group:<openid>` | `thread:<team id>/<channel id>/<root message id>` (a reply there), `channel:<channel name or id>` (a new post there), a sign-in name (the private chat with them) |
+| Voice in | the audio file's path | the platform's transcript as the text | — (text only, both ways) |
+| `down` | `logged out` | `bad credentials` | `signed out` |
+| Its own rule | one process per login directory | a private message may be answered free of charge for `QQ_REPLY_WINDOW_MS` (`src/channels/qq.ts`), a group message for five minutes, four times each; later sends are rationed by the platform | every channel of every team the role's own Microsoft 365 account is in (the list asked again every 10 min), each polled every 10 s, or a second per channel when there are more (delegated Graph, no public endpoint); a channel message that @mentions the role or is a reply in a thread the role is in goes to it as a group message (`groupAllowFrom`), so the owner's `/cc` does not reach it there; the channel's other messages from the last fifteen minutes go to hhd's gate as sense events (`{"cmd":"sense"}` on hhd's socket, src `teams`, a chat source the `teams` module declares), which decides whether the role sees them, and they carry the thread to answer in; with `allowFrom` set, every message in the role's private (1:1) chats too (`"*"`: anyone in the role's own organization); what was handed on is kept in `<name>.seen.json`; what the role writes (Markdown) is posted as HTML (`htmlOf`) |
 
 Each bridge has a module (`whatsapp`, `qq`) that only declares it: the bridge as a service (`docs/contracts/modules.md`)
 under the label `<the role's prefix>.bridge.<channel>`, installed once the bridge's own file exists, and a self-check
