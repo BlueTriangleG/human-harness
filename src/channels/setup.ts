@@ -142,6 +142,7 @@ export function addChannel(cfg: Pick<Config, "stateDir" | "workspace">, configFi
     owner[1].senders = [...new Set([...(owner[1].senders ?? []).map(String), app.app === "teams" ? o.ownerId.toLowerCase() : o.ownerId])];
     writeFileSync(regFile, `${JSON.stringify(reg, null, 2)}\n`);
     done.push(`${layout.registry}: the owner's entry has this channel's sender id`);
+    todo.push(`the owner approves it: hh people approve ${owner[0]}    (hhd takes the owner's entry from what was approved, not from the file: until then the owner is a stranger on ${name})`);
   } else {
     todo.push(o.ownerId ? `the people list (${regFile}) has no entry with "privacy": "owner": add one with "senders": ["<the id>"], or the role will not know its owner on ${name}`
       : `add the owner's sender id on ${name} to the owner's entry in ${regFile} ("senders"), or run this again with --owner-id`);

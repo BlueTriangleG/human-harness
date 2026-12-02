@@ -211,6 +211,7 @@ test("hh channels add teams: the place from the link, names in lower case, --gro
   const own = JSON.parse(readFileSync(bridgeFile(cfg.stateDir, "teams"), "utf8"));
   assert.deepEqual(own, { ...place, clientId: "app", auth: join(cfg.stateDir, "channels", "teams.auth"), allowFrom: [], groupAllowFrom: ["alice@example.com"] });
   assert.match(r.todo.join("\n"), /hh channels link teams/);
+  assert.match(r.todo.join("\n"), /hh people approve gavin/, "the owner's new sender id counts only once approved");
   assert.deepEqual(JSON.parse(readFileSync(join(cfg.workspace, "memory", "people", "registry.json"), "utf8")).gavin.senders, ["gavin@example.com"]);
 
   const before = await channelCheck({ ...cfg, channels: { teams: { via: "bridge" } } }, "teams", app, { status: async () => null, ownerIds: () => ({ teams: ["gavin@example.com"] }) }, EN);
