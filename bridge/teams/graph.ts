@@ -1,0 +1,215 @@
+// Microsoft Teams through Microsoft Graph, as the role's own Microsoft 365 account (delegated permissions, device code
+// sign-in, no secret, no public endpoint): the sign-in, the tokens, and one channel watched by polling. No SDK: fetch only,
+// injected, so it is tested without the network. The channel's own file names the place (tenant, team, channel) and the
+// Entra app (clientId, a public client: "Allow public client flows" on, no redirect URI); the login file holds the refresh
+// token (0600). HH's Teams targets: "thread:<root message id>" (a reply in that thread) and "channel" (a new post).
+import { readFileSync, writeFileSync } from "node:fs";
+import type { InboundMessage } from "../../src/channels/types.ts";
+
+export type Fetch = typeof fetch;
+/** What the role's account may do: post and read channel messages, see the team, the channel and people's names */
+export const SCOPES = "ChannelMessage.Send ChannelMessage.Read.All Team.ReadBasic.All Channel.ReadBasic.All User.ReadBasic.All offline_access";
+const GRAPH = "https://graph.microsoft.com/v1.0";
+const login = (tenant: string, path: string): string => `https://login.microsoftonline.com/${encodeURIComponent(tenant)}/oauth2/v2.0/${path}`;
+
+export interface Place { tenant: string; team: string; channel: string }
+
+/** The place a channel's link names (Teams: the channel's "Get link to channel"), or null */
+export function placeOf(link: string): Place | null {
+  let u: URL;
+  try { u = new URL(link.trim()); } catch { return null; }
+  const m = /\/l\/channel\/([^/?]+)/.exec(u.pathname);
+  const team = u.searchParams.get("groupId"), tenant = u.searchParams.get("tenantId");
+  if (!m || !team || !tenant || !/teams\.(microsoft|cloud\.microsoft)/.test(u.hostname)) return null;
+  return { tenant, team, channel: decodeURIComponent(m[1]!) };
+}
+
+async function form(f: Fetch, url: string, fields: Record<string, string>): Promise<Record<string, unknown>> {
+  const r = await f(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields) });
+  return (await r.json().catch(() => ({ error: `HTTP ${r.status}` }))) as Record<string, unknown>;
+}
+/** Microsoft's reason, its first line only (the rest is trace ids) */
+const why = (j: Record<string, unknown>): string => String(j.error_description ?? j.error ?? "no answer").split(/\r?\n/)[0]!.slice(0, 200);
+
+/** The login file: the refresh token, and whose it is */
+export interface Login { refresh: string; upn?: string }
+
+/**
+ * The device code sign-in: say(link, code) once, for a person to open the link and sign in as the role's account (and do
+ * its multi-factor step); settles with the tokens when they have, or rejects (refused, expired, stopped).
+ */
+export async function signIn(f: Fetch, tenant: string, clientId: string, say: (link: string, code: string) => void, o: { wait?: (ms: number) => Promise<void>; stop?: AbortSignal; now?: () => number } = {}): Promise<{ access: string; refresh: string }> {
+  const wait = o.wait ?? ((ms) => new Promise((r) => setTimeout(r, ms))), now = o.now ?? Date.now;
+  const d = await form(f, login(tenant, "devicecode"), { client_id: clientId, scope: SCOPES });
+  if (typeof d.device_code !== "string") throw new Error(`Microsoft refused the sign-in: ${why(d)}`);
+  say(String(d.verification_uri), String(d.user_code));
+  let every = (Number(d.interval) || 5) * 1000;
+  const until = now() + (Number(d.expires_in) || 900) * 1000;
+  while (now() < until) {
+    await wait(every);
+    if (o.stop?.aborted) throw new Error("sign-in stopped");
+    const t = await form(f, login(tenant, "token"), { grant_type: "urn:ietf:params:oauth:grant-type:device_code", client_id: clientId, device_code: d.device_code });
+    if (typeof t.access_token === "string" && typeof t.refresh_token === "string") return { access: t.access_token, refresh: t.refresh_token };
+    if (t.error === "slow_down") every += 5000;
+    else if (t.error !== "authorization_pending") throw new Error(`the sign-in did not finish: ${why(t)}`);
+  }
+  throw new Error("the code expired before anyone signed in with it: run it again");
+}
+
+/**
+ * The access token, refreshed from the login file five minutes before it runs out (the new refresh token written back).
+ * lapsed: Microsoft refused the refresh token for good (revoked, expired, a new multi-factor step): only a new sign-in helps.
+ * Refreshing that failed for now (no network) is not lapsed; the next call tries again.
+ */
+export class Tokens {
+  lapsed = false;
+  private access?: { token: string; until: number };
+  private readonly f: Fetch; private readonly tenant: string; private readonly clientId: string; private readonly file: string; private readonly now: () => number;
+  constructor(f: Fetch, tenant: string, clientId: string, file: string, now: () => number = Date.now) {
+    this.f = f; this.tenant = tenant; this.clientId = clientId; this.file = file; this.now = now;
+  }
+  async get(): Promise<string | undefined> {
+    if (this.access && this.access.until - 5 * 60_000 > this.now()) return this.access.token;
+    let saved: Login;
+    try { saved = JSON.parse(readFileSync(this.file, "utf8")) as Login; } catch { this.lapsed = true; return undefined; }
+    let t: Record<string, unknown>;
+    try { t = await form(this.f, login(this.tenant, "token"), { grant_type: "refresh_token", client_id: this.clientId, refresh_token: saved.refresh, scope: SCOPES }); }
+    catch { return undefined; }
+    if (typeof t.access_token !== "string") {
+      this.access = undefined;
+      this.lapsed = t.error === "invalid_grant" || t.error === "interaction_required";
+      return undefined;
+    }
+    this.lapsed = false;
+    this.access = { token: t.access_token, until: this.now() + (Number(t.expires_in) || 3600) * 1000 };
+    if (typeof t.refresh_token === "string" && t.refresh_token !== saved.refresh) writeFileSync(this.file, JSON.stringify({ ...saved, refresh: t.refresh_token }), { mode: 0o600 });
+    return t.access_token;
+  }
+}
+
+/** A Graph call that did not go through: auth (no token, 401), rate (429: after, in ms), else the status */
+export class GraphError extends Error {
+  readonly kind: "auth" | "rate" | "http"; readonly status: number; readonly after: number;
+  constructor(kind: "auth" | "rate" | "http", status: number, after = 0) { super(`graph ${kind} ${status}`); this.kind = kind; this.status = status; this.after = after; }
+}
+
+export async function graph(f: Fetch, token: string | undefined, path: string, body?: unknown): Promise<Record<string, any>> {
+  if (!token) throw new GraphError("auth", 401);
+  const r = await f(`${GRAPH}${path}`, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (r.status === 401) throw new GraphError("auth", 401);
+  if (r.status === 429) throw new GraphError("rate", 429, (Number(r.headers.get("retry-after")) || 30) * 1000);
+  if (r.status >= 300) throw new GraphError("http", r.status);
+  return (await r.json().catch(() => ({}))) as Record<string, any>;
+}
+
+/** A channel message as Graph gives it, the parts read here */
+export interface GMessage {
+  id?: string; replyToId?: string | null; messageType?: string; deletedDateTime?: string | null; createdDateTime?: string;
+  from?: { user?: { id?: string; displayName?: string } | null } | null;
+  body?: { content?: string };
+  mentions?: Array<{ id?: number; mentioned?: { user?: { id?: string } | null } | null }>;
+  replies?: GMessage[];
+}
+
+/** Plain text from a message's HTML; the role's own @mentions (their <at id> numbers in mine) taken out */
+export function textOf(html: string, mine: readonly number[] = []): string {
+  return html
+    .replace(/<at id="(\d+)">[^<]*<\/at>/g, (all, id: string) => (mine.includes(Number(id)) ? "" : all))
+    .replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div)>/gi, "\n").replace(/<[^>]+>/g, "")
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
+    .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+/** A message's body to post: the text escaped, its lines kept */
+export const bodyOf = (text: string): { body: { contentType: "html"; content: string } } =>
+  ({ body: { contentType: "html", content: text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>") } });
+
+export interface Allow { allowFrom: readonly string[]; groupAllowFrom: readonly string[] }
+/** What a watch keeps between runs (its state file): when it first ran, the ids already handed on, the threads it is in */
+interface Seen { from: string; seen: string[]; threads: string[] }
+
+/**
+ * One channel, watched: every poll reads its newest root posts with their replies (one call) and hands on, oldest first,
+ * each message that arrived since the watch first ran and was not handed on before, is not the role's own, and is either
+ * an @mention of the role or a reply in a thread the role is in (it posted there, or was @mentioned there). Who may be
+ * heard: groupAllowFrom (sign-in names, or "*"): a channel is a group. senderId is the sender's sign-in name (lower case).
+ */
+export class Watch {
+  private me?: string;
+  private readonly names = new Map<string, string>();
+  private readonly state: Seen;
+  private readonly f: Fetch; private readonly tokens: Pick<Tokens, "get">; private readonly place: Place; private readonly allow: Allow;
+  private readonly name: string; private readonly stateFile: string;
+  constructor(f: Fetch, tokens: Pick<Tokens, "get">, place: Place, allow: Allow, name: string, stateFile: string, now: () => number = Date.now) {
+    this.f = f; this.tokens = tokens; this.place = place; this.allow = allow; this.name = name; this.stateFile = stateFile;
+    let s: Partial<Seen> = {};
+    try { s = JSON.parse(readFileSync(stateFile, "utf8")) as Partial<Seen>; } catch { /* first run */ }
+    this.state = { from: s.from ?? new Date(now()).toISOString(), seen: s.seen ?? [], threads: s.threads ?? [] };
+    if (!s.from) this.save();
+  }
+  private save(): void { writeFileSync(this.stateFile, JSON.stringify(this.state), { mode: 0o600 }); }
+  private get messages(): string { return `/teams/${encodeURIComponent(this.place.team)}/channels/${encodeURIComponent(this.place.channel)}/messages`; }
+  private async call(path: string, body?: unknown): Promise<Record<string, any>> { return graph(this.f, await this.tokens.get(), path, body); }
+
+  /** The role's own user id (asked once) */
+  async self(): Promise<string> { return (this.me ??= String((await this.call("/me?$select=id")).id)); }
+  /** A sender's sign-in name, asked once per person; their id when Graph will not say */
+  private async upn(id: string): Promise<string> {
+    if (!this.names.has(id)) {
+      try { this.names.set(id, String((await this.call(`/users/${encodeURIComponent(id)}?$select=userPrincipalName`)).userPrincipalName ?? id).toLowerCase()); }
+      catch (e) { if (e instanceof GraphError && e.kind !== "http") throw e; this.names.set(id, id); }
+    }
+    return this.names.get(id)!;
+  }
+  /** Remember a thread the role is in, so replies there are heard (the newest 200) */
+  join(root: string): void {
+    if (this.state.threads.includes(root)) return;
+    this.state.threads = [...this.state.threads, root].slice(-200);
+    this.save();
+  }
+  /** Mark a message handed on (the newest 2000) */
+  taken(id: string): void {
+    this.state.seen = [...this.state.seen, id].slice(-2000);
+    this.save();
+  }
+
+  /** The messages to hand on now, oldest first; take each with taken(id) once it is handed on */
+  // ponytail: one call reads the newest 25 threads; a reply in a thread older than those is not heard. Poll older joined threads' /replies if that matters.
+  async poll(): Promise<Array<InboundMessage & { messageId: string }>> {
+    const me = await this.self();
+    const roots = ((await this.call(`${this.messages}?$top=25&$expand=replies`)).value ?? []) as GMessage[];
+    const out: Array<{ at: number; m: InboundMessage & { messageId: string } }> = [];
+    const mine = (m: GMessage): number[] => (m.mentions ?? []).filter((x) => x.mentioned?.user?.id === me).map((x) => x.id ?? -1);
+    const real = (m: GMessage): m is GMessage & { id: string } => !!m.id && m.messageType === "message" && !m.deletedDateTime && !!m.from?.user?.id;
+    for (const root of roots.filter(real)) {
+      const thread = [root, ...(root.replies ?? []).filter(real)];
+      if (thread.some((m) => m.from?.user?.id === me || mine(m).length)) this.join(root.id);
+      const rootText = textOf(root.body?.content ?? "", mine(root));
+      for (const m of thread) {
+        const at = Date.parse(m.createdDateTime ?? "") || 0;
+        if (at <= Date.parse(this.state.from) || this.state.seen.includes(m.id!) || m.from!.user!.id === me) continue;
+        if (!mine(m).length && !(m !== root && this.state.threads.includes(root.id))) continue;
+        const sender = await this.upn(m.from!.user!.id!);
+        if (!this.allow.groupAllowFrom.some((a) => a === "*" || a.toLowerCase() === sender || a === m.from!.user!.id)) { this.taken(m.id!); continue; }
+        out.push({ at, m: {
+          channel: this.name, text: textOf(m.body?.content ?? "", mine(m)), senderId: sender, messageId: m.id!, isGroup: true,
+          conversationId: `thread:${root.id}`, ...(m !== root && rootText ? { replyToBody: rootText.slice(0, 500) } : {}),
+        } });
+      }
+    }
+    return out.sort((a, b) => a.at - b.at).map((x) => x.m);
+  }
+
+  /** Post: target "thread:<root id>" replies there, "channel" starts a new thread; the role is in that thread from then on */
+  async post(target: string, text: string): Promise<string | null> {
+    const t = target.trim();
+    const root = /^thread:(.+)$/.exec(t)?.[1];
+    if (!root && t !== "channel") return null;
+    const r = await this.call(root ? `${this.messages}/${encodeURIComponent(root)}/replies` : this.messages, bodyOf(text));
+    this.join(root ?? String(r.id));
+    return String(r.id);
+  }
+}

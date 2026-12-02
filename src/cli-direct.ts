@@ -3,7 +3,7 @@
 // And hh lang status: what a language pack still lacks of its own (reads only the packs, no config);
 // hh outbound latin: the switch that lets Latin-only lines out for a while (outbound.latinLinesFile);
 // hh channels: how each channel is reached and what its bridge says of itself, and restarting a bridge.
-import { addChannel, bridgeFile, BRIDGE_APPS, pairWhatsApp, removeChannel, restartBridge, type AddOptions } from "./channels/setup.ts";
+import { addChannel, bridgeFile, BRIDGE_APPS, linkTeams, pairWhatsApp, removeChannel, restartBridge, type AddOptions } from "./channels/setup.ts";
 import type { Connect } from "../bridge/whatsapp/link.ts";
 import { services } from "./services/index.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -83,14 +83,20 @@ export async function channelsCommand(cfg: Config, argv: string[]): Promise<unkn
   if (what === "add") {
     const app = BRIDGE_APPS[name ?? ""];
     const file = process.env.HH_CONFIG;
-    if (!app || !file) throw new Error(`usage: HH_CONFIG=<the role's config> hh channels add <${Object.keys(BRIDGE_APPS).join("|")}> --allow <id> [--allow <id>…] [--group-allow <id>…] [--owner-id <id>] [--name <channel>] [--app-id <id>, secret on stdin] [--auth <dir>]`);
+    if (!app || !file) throw new Error(`usage: HH_CONFIG=<the role's config> hh channels add <${Object.keys(BRIDGE_APPS).join("|")}> --allow <id> [--allow <id>…] [--group-allow <id>…] [--owner-id <id>] [--name <channel>] [--app-id <id>, secret on stdin] [--auth <dir>] [--link <the Teams channel's link> --client-id <id>]`);
     const many = (flag: string): string[] => { const out: string[] = []; for (let v = option(rest, flag); v !== undefined; v = option(rest, flag)) out.push(v); return out; };
     const o: AddOptions = { allow: many("--allow"), groupAllow: many("--group-allow") };
-    for (const [flag, key] of [["--owner-id", "ownerId"], ["--name", "name"], ["--app-id", "appId"], ["--auth", "auth"]] as const) { const v = option(rest, flag); if (v !== undefined) o[key] = v; }
+    for (const [flag, key] of [["--owner-id", "ownerId"], ["--name", "name"], ["--app-id", "appId"], ["--auth", "auth"], ["--link", "link"], ["--client-id", "clientId"]] as const) { const v = option(rest, flag); if (v !== undefined) o[key] = v; }
     if (rest.length) throw new Error(`not understood: ${rest.join(" ")}`);
     if (app.app === "qq") o.appSecret = readFileSync(0, "utf8").trim();
     const r = addChannel(cfg, file, app, o);
     return [...r.done, "", "still to do:", ...r.todo.map((t) => `  - ${t}`)].join("\n");
+  }
+  if (what === "link" && name === "teams") {
+    const channel = option(rest, "--name") ?? BRIDGE_APPS.teams!.channel;
+    if (rest.length) throw new Error("usage: HH_CONFIG=<the role's config> hh channels link teams [--name <channel>]");
+    const r = await linkTeams(cfg.stateDir, channel, { onCode: (link, code) => console.log(`open ${link} and type the code ${code}, then sign in as the role's own Microsoft 365 account (not yours). Waiting…`) });
+    return [`signed in as ${r.upn}; it sees the channel "${r.channel}". The login is in ${r.auth}`, "next:", "  - hh modules install    (the bridge starts; restart hhd after)"].join("\n");
   }
   if (what === "link") {
     const phone = option(rest, "--phone");

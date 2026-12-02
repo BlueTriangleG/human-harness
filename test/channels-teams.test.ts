@@ -1,0 +1,184 @@
+// The Teams bridge against a fake Graph: the channel's link, what a poll hands on (and what it never does), posting,
+// a lapsed sign-in, hh channels add teams and link teams, and the channel's self-check.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { placeOf, signIn, textOf, Tokens, Watch, type Fetch, type GMessage } from "../bridge/teams/graph.ts";
+import { teams } from "../bridge/teams/main.ts";
+import { addChannel, bridgeFile, BRIDGE_APPS, channelCheck, linkTeams } from "../src/channels/setup.ts";
+import { fromPack } from "../src/lang/index.ts";
+import { testConfig } from "./helpers.ts";
+import { tmpDir } from "./tmp.ts";
+
+const EN = fromPack("en", (p) => p.brain.modules.channel);
+const LINK = "https://teams.microsoft.com/l/channel/19%3Aabc123%40thread.tacv2/agents?groupId=team-1&tenantId=tenant-1";
+const ME = "frank-id", ALICE = "alice-id", BOB = "bob-id";
+const UPN: Record<string, string> = { [ME]: "frank@example.com", [ALICE]: "Alice@Example.com", [BOB]: "bob@example.com" };
+
+/** A fake Graph and login: answers by path, records every call */
+function fake(o: { roots?: () => GMessage[]; token?: () => Record<string, unknown> } = {}) {
+  const calls: Array<{ url: string; method: string; body: string }> = [];
+  const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
+  const f: Fetch = async (input, init) => {
+    const url = String(input), method = init?.method ?? "GET", body = init?.body === undefined ? "" : String(init.body);
+    calls.push({ url, method, body });
+    const path = url.replace("https://graph.microsoft.com/v1.0", "");
+    if (url.endsWith("/oauth2/v2.0/token")) return json(o.token ? o.token() : { access_token: "at", refresh_token: "rt2", expires_in: 3600 });
+    if (url.endsWith("/oauth2/v2.0/devicecode")) return json({ device_code: "dc", user_code: "ABCD-EFGH", verification_uri: "https://microsoft.com/devicelogin", interval: 1, expires_in: 900 });
+    if (path.startsWith("/me")) return json({ id: ME, userPrincipalName: UPN[ME] });
+    const user = /^\/users\/([^?]+)/.exec(path);
+    if (user) return json({ userPrincipalName: UPN[decodeURIComponent(user[1]!)] });
+    if (/\/channels\/[^/]+\?\$select=displayName/.test(path)) return json({ displayName: "agents" });
+    if (method === "POST") return json({ id: `posted-${calls.length}` }, 201);
+    if (path.includes("/messages?")) return json({ value: o.roots ? o.roots() : [] });
+    return json({}, 404);
+  };
+  return { f, calls };
+}
+const msg = (id: string, from: string, html: string, at: string, more: Partial<GMessage> = {}): GMessage =>
+  ({ id, messageType: "message", from: { user: { id: from, displayName: from } }, body: { content: html }, createdDateTime: at, ...more });
+const atMe = (n = 0) => ({ mentions: [{ id: n, mentioned: { user: { id: ME } } }] });
+
+function setup() {
+  const dir = tmpDir("hh-teams-");
+  const login = join(dir, "teams.auth");
+  writeFileSync(login, JSON.stringify({ refresh: "rt" }), { mode: 0o600 });
+  return { dir, login, seen: join(dir, "teams.seen.json") };
+}
+const place = { tenant: "tenant-1", team: "team-1", channel: "19:abc123@thread.tacv2" };
+const START = Date.parse("2026-12-02T00:00:00Z");
+
+test("a Teams channel's link names its tenant, team and channel; anything else is not one", () => {
+  assert.deepEqual(placeOf(LINK), place);
+  assert.equal(placeOf("https://teams.microsoft.com/l/channel/19%3Aabc/x"), null, "no groupId and tenantId");
+  assert.equal(placeOf("https://evil.example.com/l/channel/19%3Aabc/x?groupId=a&tenantId=b"), null);
+  assert.equal(placeOf("not a link"), null);
+});
+
+test("a message's text: its HTML made plain, the role's own @mention taken out, others' kept", () => {
+  assert.equal(textOf('<p><at id="0">Frank</at> can you check <b>this</b> &amp; <at id="1">Bob</at>?</p><p>thanks</p>', [0]), "can you check this & Bob?\nthanks");
+});
+
+test("a poll hands on @mentions of the role and replies in its threads, from people allowed, once, never history or its own", async () => {
+  const { login, seen } = setup();
+  let roots: GMessage[] = [msg("old", ALICE, '<at id="0">Frank</at> before it started', "2026-12-01T23:00:00Z", atMe())];
+  const { f } = fake({ roots: () => roots });
+  const allow = { allowFrom: [], groupAllowFrom: ["alice@example.com", "bob@example.com"] };
+  const w = new Watch(f, new Tokens(f, "tenant-1", "app", login), place, allow, "teams", seen, () => START);
+  assert.deepEqual(await w.poll(), [], "what was there before the watch first ran is not handed on");
+
+  roots = [
+    msg("r1", ALICE, '<at id="0">Frank</at> what is on today?', "2026-12-02T01:00:00Z", { ...atMe(), replies: [
+      msg("r1-a", BOB, "and tomorrow?", "2026-12-02T01:02:00Z"),
+      msg("r1-b", ME, "Checking.", "2026-12-02T01:01:00Z"),
+    ] }),
+    msg("r2", BOB, "lunch anyone?", "2026-12-02T01:05:00Z", { replies: [msg("r2-a", ALICE, "me", "2026-12-02T01:06:00Z")] }),
+    msg("r3", "carol-id", '<at id="0">Frank</at> hi', "2026-12-02T01:07:00Z", atMe()),
+    msg("sys", ALICE, "joined", "2026-12-02T01:08:00Z", { messageType: "systemEventMessage", ...atMe() }),
+  ];
+  const got = await w.poll();
+  assert.deepEqual(got.map((m) => m.messageId), ["r1", "r1-a"], "r2 is not the role's thread; carol is not allowed; system events are not messages; its own reply is not");
+  assert.deepEqual(got[0], { channel: "teams", text: "what is on today?", senderId: "alice@example.com", messageId: "r1", isGroup: true, conversationId: "thread:r1" });
+  assert.equal(got[1]!.replyToBody, "what is on today?", "a reply carries what its thread opened with");
+  for (const m of got) w.taken(m.messageId);
+  assert.deepEqual(await w.poll(), [], "handed on once");
+
+  const again = new Watch(f, new Tokens(f, "tenant-1", "app", login), place, allow, "teams", seen, () => START + 1e9);
+  assert.deepEqual(await again.poll(), [], "what was handed on, and when it first ran, outlive a restart");
+});
+
+test("a reply in a thread the role was @mentioned in partway is heard from then on", async () => {
+  const { login, seen } = setup();
+  const roots = [msg("r1", BOB, "a question for the team", "2026-12-02T01:00:00Z", { replies: [
+    msg("r1-a", ALICE, '<at id="3">Frank</at> do you know?', "2026-12-02T01:01:00Z", atMe(3)),
+    msg("r1-b", BOB, "it is in the notes", "2026-12-02T01:02:00Z"),
+  ] })];
+  const { f } = fake({ roots: () => roots });
+  const w = new Watch(f, new Tokens(f, "t", "app", login), place, { allowFrom: [], groupAllowFrom: ["*"] }, "teams", seen, () => START);
+  assert.deepEqual((await w.poll()).map((m) => [m.messageId, m.text]), [["r1-a", "do you know?"], ["r1-b", "it is in the notes"]]);
+});
+
+test("posting: a reply goes to its thread and a new post to the channel, escaped; anything else is not a Teams target", async () => {
+  const { login, seen } = setup();
+  const { f, calls } = fake();
+  const ch = teams("teams", { ...place, clientId: "app", auth: login, allowFrom: [], groupAllowFrom: ["*"] }, seen, { info() {}, warn() {} }, { fetch: f });
+  const r = await ch.send({ channel: "teams", target: "thread:r1", text: "a < b\nok" });
+  assert.equal(r.ok, true);
+  const post = calls.find((c) => c.method === "POST" && c.url.includes("/replies"))!;
+  assert.match(post.url, /\/teams\/team-1\/channels\/19%3Aabc123%40thread\.tacv2\/messages\/r1\/replies$/);
+  assert.deepEqual(JSON.parse(post.body), { body: { contentType: "html", content: "a &lt; b<br>ok" } });
+  assert.equal((await ch.send({ channel: "teams", target: "channel", text: "hello" })).ok, true);
+  assert.equal((await ch.send({ channel: "teams", target: "alice@example.com", text: "hi" })).ok, false);
+  assert.equal((await ch.send({ channel: "teams", target: "thread:r1", text: "x", media: "/tmp/a.png" })).ok, false);
+});
+
+test("a refresh Microsoft refuses for good is a lapsed sign-in, and the bridge says it is down; for now, it is not", async () => {
+  const { login } = setup();
+  let answer: Record<string, unknown> = { error: "invalid_grant" };
+  const { f } = fake({ token: () => answer });
+  const t = new Tokens(f, "t", "app", login);
+  assert.equal(await t.get(), undefined);
+  assert.equal(t.lapsed, true);
+  answer = { access_token: "at", refresh_token: "rt-new", expires_in: 3600 };
+  assert.equal(await t.get(), "at");
+  assert.equal(t.lapsed, false);
+  assert.equal(JSON.parse(readFileSync(login, "utf8")).refresh, "rt-new", "the new refresh token is kept");
+  assert.equal(statSync(login).mode & 0o777, 0o600);
+
+  // the bridge: a poll that cannot sign in leaves it not connected, and down while the sign-in has lapsed
+  answer = { error: "invalid_grant" };
+  const gone = setup();
+  writeFileSync(gone.login, JSON.stringify({ refresh: "rt" }), { mode: 0o600 });
+  const lapsed = fake({ token: () => answer });
+  let paused: (ms: number) => void = () => {};
+  const pausedFor = new Promise<number>((r) => { paused = r; });
+  const ch = teams("teams", { ...place, clientId: "app", auth: gone.login, allowFrom: [], groupAllowFrom: ["*"] }, gone.seen, { info() {}, warn() {} },
+    { fetch: lapsed.f, wait: (ms) => { paused(ms); return new Promise(() => {}); } });
+  await ch.start(() => assert.fail("nothing to hand on"));
+  assert.equal(await pausedFor, 60_000, "it waits a minute before trying again");
+  assert.equal(ch.connected, false);
+  assert.equal(ch.down, "signed out");
+});
+
+test("the device code sign-in: the code said once, pending answers waited out, a refusal is an error", async () => {
+  let n = 0;
+  const { f } = fake({ token: () => (++n < 3 ? { error: "authorization_pending" } : { access_token: "at", refresh_token: "rt" }) });
+  const said: string[] = [];
+  const t = await signIn(f, "t", "app", (link, code) => said.push(`${link} ${code}`), { wait: async () => {} });
+  assert.deepEqual(t, { access: "at", refresh: "rt" });
+  assert.deepEqual(said, ["https://microsoft.com/devicelogin ABCD-EFGH"]);
+  const refused = fake({ token: () => ({ error: "access_denied", error_description: "AADSTS70000: denied.\r\nTrace ID: x" }) });
+  await assert.rejects(signIn(refused.f, "t", "app", () => {}, { wait: async () => {} }), /AADSTS70000: denied\.$/);
+});
+
+test("hh channels add teams: the place from the link, names in lower case, --group-allow needed; link signs in and checks the channel", async () => {
+  const dir = tmpDir("hh-teams-add-");
+  const cfg = testConfig({ stateDir: join(dir, "state"), workspace: join(dir, "ws"), channels: {} });
+  mkdirSync(join(cfg.workspace, "memory", "people"), { recursive: true });
+  writeFileSync(join(cfg.workspace, "memory", "people", "registry.json"), JSON.stringify({ gavin: { name: "Gavin", privacy: "owner" } }));
+  const configFile = join(dir, "instance.json");
+  writeFileSync(configFile, "{}");
+  const app = BRIDGE_APPS.teams!;
+  assert.throws(() => addChannel(cfg, configFile, app, { allow: [], groupAllow: [], link: LINK, clientId: "app" }), /--group-allow/);
+  assert.throws(() => addChannel(cfg, configFile, app, { allow: [], groupAllow: ["a@b.co"], clientId: "app" }), /--link/);
+  assert.throws(() => addChannel(cfg, configFile, app, { allow: [], groupAllow: ["not an email"], link: LINK, clientId: "app" }), /sign-in name/);
+  const r = addChannel(cfg, configFile, app, { allow: [], groupAllow: ["Alice@Example.com"], ownerId: "Gavin@Example.com", link: LINK, clientId: "app" }, () => "b");
+  const own = JSON.parse(readFileSync(bridgeFile(cfg.stateDir, "teams"), "utf8"));
+  assert.deepEqual(own, { ...place, clientId: "app", auth: join(cfg.stateDir, "channels", "teams.auth"), allowFrom: [], groupAllowFrom: ["alice@example.com"] });
+  assert.match(r.todo.join("\n"), /hh channels link teams/);
+  assert.deepEqual(JSON.parse(readFileSync(join(cfg.workspace, "memory", "people", "registry.json"), "utf8")).gavin.senders, ["gavin@example.com"]);
+
+  const before = await channelCheck({ ...cfg, channels: { teams: { via: "bridge" } } }, "teams", app, { status: async () => null, ownerIds: () => ({ teams: ["gavin@example.com"] }) }, EN);
+  assert.ok(before.some((i) => i.text === EN.teamsUnlinked("teams")), "not signed in is what it says first");
+
+  const { f } = fake();
+  const said: string[] = [];
+  const done = await linkTeams(cfg.stateDir, "teams", { fetch: f, wait: async () => {}, onCode: (_l, code) => said.push(code) });
+  assert.deepEqual(done, { upn: "frank@example.com", channel: "agents", auth: own.auth });
+  assert.deepEqual(said, ["ABCD-EFGH"]);
+  assert.ok(existsSync(own.auth) && (statSync(own.auth).mode & 0o777) === 0o600);
+  const after = await channelCheck({ ...cfg, channels: { teams: { via: "bridge" } } }, "teams", app,
+    { status: async () => ({ connected: true, since: "", inbox: 0, direct: 0, waiting: 0, ownerIn: [], lastOut: null }), ownerIds: () => ({ teams: ["gavin@example.com"] }) }, EN);
+  assert.deepEqual(after.map((i) => i.status), ["ok"]);
+});
