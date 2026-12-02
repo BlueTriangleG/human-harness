@@ -33,6 +33,7 @@ A role made with `hh new` starts with every built-in module on, so a new role ca
 | `bilibili` | The role's own Bilibili account (an MCP server) |
 | `media` | Voice messages in the role's voice, and watching a video locally |
 | `phone` | An Android emulator the role can use |
+| `desk` | A Linux desktop of the role's own in Docker, worked with screenshots, clicks and typing |
 | `backup` | An off-machine copy of the role's workspace and state |
 | `console` | The read-only web console |
 | `repair` | Fixing HH itself: the bug notebook, `hh fix` / `hh deploy`, the deploy watchdog |

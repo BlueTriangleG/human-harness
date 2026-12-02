@@ -25,7 +25,7 @@ starter persona files are in that language, and the config says `lang` either wa
 Chinese is listed in the README's "Status". The config:
 
 - turns on every built-in module (the kernel's own are on anyway); `./setup` then turns off the ones that need a login or
-  another program first (on a fresh Mac `backup`, `bilibili`, `media`, `phone`, `qq` and `whatsapp`), and
+  another program first (on a fresh Mac `backup`, `bilibili`, `desk`, `media`, `phone`, `qq` and `whatsapp`), and
   `hh modules doctor` says how to turn each on;
 - starts from `config/new-role.json` over the framework's defaults: no focus slots and no idle wandering (set
   `schedule.focusSlots` and `schedule.wanderEveryMinutes` to turn them on), the notebook on, the gate's daily digest on,
