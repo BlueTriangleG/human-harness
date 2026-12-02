@@ -132,9 +132,60 @@ export function textOf(html: string, mine: readonly number[] = []): string {
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&")
     .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
-/** A message's body to post: the text escaped, its lines kept */
-export const bodyOf = (text: string): { body: { contentType: "html"; content: string } } =>
-  ({ body: { contentType: "html", content: text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>") } });
+const esc = (t: string): string => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+/** One line's Markdown marks as HTML: bold, italic, strikethrough, code, links (http and https); code and link targets kept as they are */
+function inline(line: string): string {
+  const marks = (t: string): string => esc(t)
+    .replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_, a: string | undefined, b: string | undefined) => `<b>${a ?? b}</b>`)
+    .replace(/(^|[^\w*])\*(?!\s)(.+?)(?<!\s)\*(?!\w)/g, "$1<i>$2</i>")
+    .replace(/(^|\W)_(?!\s)(.+?)(?<!\s)_(?!\w)/g, "$1<i>$2</i>")
+    .replace(/~~(.+?)~~/g, "<s>$1</s>");
+  return line.split(/(`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/).map((part, i) => {
+    if (i % 2 === 0) return marks(part);
+    if (part.startsWith("`")) return `<code>${esc(part.slice(1, -1))}</code>`;
+    const link = /^\[([^\]]+)\]\((.+)\)$/.exec(part)!;
+    return `<a href="${esc(link[2]!)}">${marks(link[1]!)}</a>`;
+  }).join("");
+}
+/**
+ * HH writes Markdown; Teams shows HTML. Code blocks, lists (-, *, •, 1.), headings (bold), quotes and the inline marks
+ * become HTML, everything else is escaped, and each line break is kept
+ */
+export function htmlOf(md: string): string {
+  const lines = md.replace(/\r\n?/g, "\n").split("\n");
+  const out: Array<{ html: string; block: boolean }> = [];
+  type List = { tag: "ul" | "ol"; items: string[] };
+  let list = null as List | null;
+  const flush = (): void => {
+    if (list) out.push({ html: `<${list.tag}>${list.items.map((x) => `<li>${x}</li>`).join("")}</${list.tag}>`, block: true });
+    list = null;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/^\s*```/.test(line)) {
+      flush();
+      const code: string[] = [];
+      while (++i < lines.length && !/^\s*```/.test(lines[i]!)) code.push(lines[i]!);
+      out.push({ html: `<pre><code>${esc(code.join("\n"))}</code></pre>`, block: true });
+      continue;
+    }
+    const item = /^\s*(?:([-*•])|\d+[.)])\s+(.*)$/.exec(line);
+    if (item) {
+      const tag = item[1] ? "ul" : "ol";
+      if (list?.tag !== tag) { flush(); list = { tag, items: [] }; }
+      list!.items.push(inline(item[2]!));
+      continue;
+    }
+    flush();
+    const head = /^#{1,6}\s+(.*)$/.exec(line), quote = /^>\s?(.*)$/.exec(line);
+    out.push(quote ? { html: `<blockquote>${inline(quote[1]!)}</blockquote>`, block: true } : { html: head ? `<b>${inline(head[1]!)}</b>` : inline(line), block: false });
+  }
+  flush();
+  // a line break between two lines of text; none next to a block (a list, code, a quote), which breaks lines itself
+  return out.map((x, i) => (i && !x.block && !out[i - 1]!.block ? "<br>" : "") + x.html).join("");
+}
+/** A message's body to post: its Markdown as Teams HTML */
+export const bodyOf = (text: string): { body: { contentType: "html"; content: string } } => ({ body: { contentType: "html", content: htmlOf(text) } });
 
 export interface Allow { allowFrom: readonly string[]; groupAllowFrom: readonly string[] }
 /** A channel message no one put to the role (no @mention, not in its thread): the gate decides on it, as on what the senses bring.

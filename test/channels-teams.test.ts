@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { placeOf, signIn, textOf, Tokens, Watch, type Fetch, type GChat, type GMessage } from "../bridge/teams/graph.ts";
+import { htmlOf, placeOf, signIn, textOf, Tokens, Watch, type Fetch, type GChat, type GMessage } from "../bridge/teams/graph.ts";
 import { senseOf, teams } from "../bridge/teams/main.ts";
 import { addChannel, bridgeFile, BRIDGE_APPS, channelCheck, linkTeams } from "../src/channels/setup.ts";
 import { fromPack, G } from "../src/lang/index.ts";
@@ -70,6 +70,14 @@ test("a Teams channel's link names its tenant, team and channel; anything else i
 
 test("a message's text: its HTML made plain, the role's own @mention taken out, others' kept", () => {
   assert.equal(textOf('<p><at id="0">Frank</at> can you check <b>this</b> &amp; <at id="1">Bob</at>?</p><p>thanks</p>', [0]), "can you check this & Bob?\nthanks");
+});
+
+test("what the role writes (Markdown) is posted as Teams HTML: bold, lists, code, links; the rest escaped, as it was", () => {
+  const post = "Hi all, I'm **Frank**.\n**What I can do**\n• Everyday work: `npm test`, snake_case\n• See [the docs](https://x.example/a_b?q=1&r=2)\n\n**How to use me**\n1. @Frank\n2. reply";
+  assert.equal(htmlOf(post), "Hi all, I'm <b>Frank</b>.<br><b>What I can do</b><ul><li>Everyday work: <code>npm test</code>, snake_case</li>"
+    + '<li>See <a href="https://x.example/a_b?q=1&amp;r=2">the docs</a></li></ul><br><b>How to use me</b><ol><li>@Frank</li><li>reply</li></ol>');
+  assert.equal(htmlOf("```\nif (a < b) *x*\n```\n2*3*4 and *this* ~~not~~\n> quoted\n# Head"),
+    "<pre><code>if (a &lt; b) *x*</code></pre>2*3*4 and <i>this</i> <s>not</s><blockquote>quoted</blockquote><b>Head</b>");
 });
 
 test("a poll hands the role @mentions of it and replies in its threads, and hears the rest in passing; from people allowed, once, never history or its own", async () => {
