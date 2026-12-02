@@ -471,7 +471,7 @@ def cmd_feedback(a):
     out({"ok": True, "updated": view(a.id, s)})
 
 
-FFMPEG = "/opt/homebrew/bin/ffmpeg"
+FFMPEG = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"   # Homebrew elsewhere (a standard account): on PATH
 MP4_CACHE = os.path.join(ROOT, "mp4")
 
 

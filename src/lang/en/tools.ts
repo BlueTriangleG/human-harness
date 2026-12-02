@@ -56,7 +56,7 @@ export const voice = {
 };
 
 export const watch_video = {
-  description: "Watch a video (a Bilibili or YouTube link): its details, the moments the bullet comments peak, one nine-frame sheet of stills, and the speech of the first few minutes, all run on this machine at no cost. The stills come back as an image path; open it to see them. The longer the transcription, the slower.",
+  description: "Watch a video (a Bilibili, YouTube, Vimeo or other video-site link): its details, the moments the bullet comments peak, one nine-frame sheet of stills, and the speech of the first few minutes, all run on this machine at no cost. The stills come back as an image path; open it to see them. The longer the transcription, the slower.",
   params: {
     url: "The video link",
     minutes: "How many minutes from the start to listen to (default 3)",
