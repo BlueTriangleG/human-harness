@@ -207,11 +207,13 @@ test("talk is on by default for a role under an account that administers the mac
     const etc = join(dir, "group");
     writeFileSync(etc, "wheel:*:0:root\nstaff:*:20:root\nadmin:*:80:root\nsudo:x:27:sam\n");
     assert.equal(adminAccount([20, 80], etc, "darwin"), true);
-    assert.equal(adminAccount([20], etc, "darwin"), false, "a standard account, like a role's own");
-    assert.equal(adminAccount([0], etc, "darwin"), false, "wheel is not the admin group on macOS");
+    assert.equal(adminAccount([20], etc, "darwin", join(dir, "none")), false, "a standard account, like a role's own");
+    assert.equal(adminAccount([0], etc, "darwin", join(dir, "none")), false, "wheel is not the admin group on macOS");
     assert.equal(adminAccount([27], etc, "linux"), true);
-    assert.equal(adminAccount([20, 80], etc, "win32"), false);
-    assert.equal(adminAccount([80], join(dir, "none"), "darwin"), false);
+    assert.equal(adminAccount([20, 80], etc, "win32", join(dir, "none")), false);
+    assert.equal(adminAccount([80], join(dir, "none"), "darwin", join(dir, "none")), false);
+    writeFileSync(join(dir, "mine"), "");
+    assert.equal(adminAccount([20], etc, "darwin", join(dir, "mine")), true, "a standard account its owner marked as theirs");
   } finally { rmSync(dir, { recursive: true }); }
 });
 
