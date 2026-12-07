@@ -17,7 +17,7 @@ say = words(__file__)
 DOCKER_DIR = os.path.join(hh.module_dir, "docker")
 NAME = f"hh-{hh.role_id}-desk"
 PORT = int(hh.config.get("port", 6080))
-URL = f"http://localhost:{PORT}/vnc.html"
+URL = f"http://localhost:{PORT}/vnc.html?autoconnect=true&resize=scale&reconnect=true"   # one link that keeps working: it reconnects when the desktop comes back
 SHOTS = os.path.join(hh.module_state, "shots")
 SHARE = os.path.join(hh.module_state, "share")
 KEEP_SHOTS = 200
@@ -63,7 +63,7 @@ def up():
         docker("build", "-q", "-t", img, DOCKER_DIR, stdout=subprocess.DEVNULL)
     docker("rm", "-f", NAME, check=False, capture_output=True)
     os.makedirs(SHARE, exist_ok=True)
-    docker("run", "-d", "--name", NAME, "--shm-size=1g", "-e", f"TZ={hh.tz}", "-p", f"127.0.0.1:{PORT}:6080",
+    docker("run", "-d", "--name", NAME, "--restart", "unless-stopped", "--shm-size=1g", "-e", f"TZ={hh.tz}", "-p", f"127.0.0.1:{PORT}:6080",
            "-v", f"{NAME}-home:/home/me", "-v", f"{SHARE}:/home/me/share", img, stdout=subprocess.DEVNULL)
     for _ in range(30):
         if on_desk("xdotool", "search", "--onlyvisible", "--class", "xfce4-panel", capture=True, check=False):

@@ -79,6 +79,7 @@ class Desk(unittest.TestCase):
         self.assertEqual(run[run.index("--name") + 1], "hh-t-desk")
         self.assertIn("127.0.0.1:6091:6080", run, "watchable from this Mac only")
         self.assertIn("TZ=Australia/Melbourne", run)
+        self.assertEqual(run[run.index("--restart") + 1], "unless-stopped", "up after Docker restarts, down only when stopped")
         self.assertIn("hh-t-desk-home:/home/me", run)
         os.remove(os.path.join(self.state, "running"))
         _, calls = self.desk("up")
