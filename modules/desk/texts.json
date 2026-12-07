@@ -11,5 +11,6 @@
   "dockerOk": "Docker answers",
   "wizardTitle": "A desktop of its own",
   "wizardAbout": "A Linux desktop with Firefox in Docker that it works by looking and clicking, without touching your screen.",
-  "wizardHow": "Needs Docker running on this Mac; you can watch it in your browser."
+  "wizardHow": "Needs Docker running on this Mac; you can watch it in your browser.",
+  "keptOpen": "The desktop stays open (it is kept open: modules.desk.keepOpen); nothing was stopped"
 }

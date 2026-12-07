@@ -96,6 +96,8 @@ def run(cmd, args):
         up()
         return say("up", url=URL)
     if cmd == "down":
+        if hh.config.get("keepOpen") is True:   # someone watches it, or wants it ready: stopping it is their call, in the config
+            return say("keptOpen")
         docker("stop", NAME, check=False, capture_output=True)
         return say("down")
     if cmd not in ("shot", "click", "double", "move", "drag", "scroll", "type", "paste", "key", "open", "windows", "sh"):

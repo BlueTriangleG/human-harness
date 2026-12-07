@@ -11,5 +11,6 @@
   "dockerOk": "Docker 有回应",
   "wizardTitle": "自己的电脑桌面",
   "wizardAbout": "Docker 里一台带 Firefox 的 Linux 桌面，它看着屏幕点来点去，不碰你的屏幕。",
-  "wizardHow": "要这台 Mac 上开着 Docker；你可以在浏览器里看它在做什么。"
+  "wizardHow": "要这台 Mac 上开着 Docker；你可以在浏览器里看它在做什么。",
+  "keptOpen": "桌面设成了常开（modules.desk.keepOpen），没有关"
 }

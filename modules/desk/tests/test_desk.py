@@ -111,6 +111,17 @@ class Desk(unittest.TestCase):
         self.assertTrue(os.path.exists(path))
         self.assertIn("x:640 y:400", r.stdout)
 
+    def test_kept_open_down_leaves_it_running(self):
+        self.running()
+        self.env["HH_MODULE_CONFIG"] = json.dumps({"port": 6091, "keepOpen": True})
+        r, calls = self.desk("down")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("kept open", r.stdout)
+        self.assertFalse([c for c in calls if c[0] == "stop"])
+        self.env["HH_MODULE_CONFIG"] = json.dumps({"port": 6091})
+        _, calls = self.desk("down")
+        self.assertTrue([c for c in calls if c[0] == "stop"], "not kept open: stopped")
+
     def test_a_link_opens_in_firefox_detached(self):
         self.running()
         _, calls = self.desk("open", "https://example.com")

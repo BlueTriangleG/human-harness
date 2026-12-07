@@ -27,7 +27,7 @@ A Linux desktop that is yours: Xfce with Firefox, a terminal, and whatever you i
 - `desk windows` lists the open windows.
 - `desk sh "command"` runs a shell on the desktop, and sudo works. Use it when a command does the job better than clicking.
 - Files: `~/share` on the desktop is the module's `share/` (in its state directory) here. Put files there to move them in or out.
-- `desk down` stops it when you are done for a while, because it holds memory. Your files and what you installed stay.
+- `desk down` stops it when you are done for a while, because it holds memory. Your files and what you installed stay. When it is kept open (someone watches it), `desk down` says so and leaves it running: leave it.
 
 ## Videos
 Ordinary videos play in Firefox here. Videos with copy protection do not: some Vimeo videos, Netflix, most paid streaming. Firefox on this Linux has no Widevine, so the player says "Rights issue" or the like. For those, use watch_video if the site lets it, or ask for the file.

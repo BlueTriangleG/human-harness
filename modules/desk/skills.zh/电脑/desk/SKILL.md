@@ -27,7 +27,7 @@ description: 你自己的电脑桌面：Docker 里一台 Linux 桌面（Xfce、F
 - `desk windows` 列出开着的窗口。
 - `desk sh "命令"` 在桌面里跑命令，能 sudo。命令比点更快的时候用它。
 - 文件：桌面上的 `~/share` 就是这边模块的 `share/`（在模块的 state 目录里）。要传进传出的文件放那里。
-- `desk down`：一阵子不用就关掉，它占内存。文件和装的东西都留着。
+- `desk down`：一阵子不用就关掉，它占内存。文件和装的东西都留着。桌面设成常开时（有人在看），`desk down` 会说一声、不关：那就让它开着。
 
 ## 视频
 普通视频在这里的 Firefox 里能播。有版权保护（DRM）的放不了：一部分 Vimeo 视频、Netflix、大多数付费的流媒体。这台 Linux 上的 Firefox 没有 Widevine，播放器会报 "Rights issue" 之类的错。这种视频，网站允许的话用 watch_video，或者问人要文件。

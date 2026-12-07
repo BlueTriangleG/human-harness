@@ -10,9 +10,17 @@ export default defineModule({
   summary: "a desktop of the role's own: a Linux desktop in Docker it sees and works with clicks and typing, not the Mac's screen",
   config: {
     // port: where the desktop can be watched, http://localhost:<port>/vnc.html (one port per role on the machine)
-    shape: { port: z.number().int() },
-    defaults: { port: 6080 },
+    // keepOpen: the desktop is always up (started within five minutes when it is not; desk down leaves it running)
+    shape: { port: z.number().int(), keepOpen: z.boolean() },
+    defaults: { port: 6080, keepOpen: false },
   },
+  // keepOpen: start the desktop when it is not running (after a reboot, or Docker coming back); quiet either way
+  timers: [{
+    name: "keep-open", everyMs: 300_000, run: {
+      timeoutMs: 600_000,   // the very first start builds the image
+      run: async (m) => { if (m.config.keepOpen === true) await m.run("scripts/desk.py", ["up"], { timeoutMs: 590_000 }); return ""; },
+    },
+  }],
   requires: { bins: ["docker"], setup: ["Docker running (Docker Desktop, OrbStack or Colima)"] },
   check: async (m) => {
     try {
