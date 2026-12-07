@@ -1,0 +1,16 @@
+{
+  "usage": "desk up | down                          start / stop the desktop (the other commands start it by themselves)\ndesk shot [file.png]                    a screenshot; open the path it prints. Its pixels are the coordinates to click (1280x800)\ndesk click X Y [left|middle|right] [times]    desk double X Y    desk move X Y    desk drag X1 Y1 X2 Y2\ndesk scroll up|down|left|right [clicks] [X Y]\ndesk type TEXT                          types it (plain ASCII); desk paste TEXT for anything else (Chinese, emoji, long text)\ndesk key COMBO...                       ctrl+l  Return  Tab  Escape  alt+F4  ctrl+shift+t\ndesk open URL-or-program [args]         a link opens in Firefox\ndesk windows                            the open windows\ndesk sh COMMAND                         a shell on the desktop (sudo works); ~/share there is the module's share/ here\nWatch it live: {url}",
+  "up": "The desktop is up. Watch it live at {url}",
+  "down": "The desktop is stopped; its home (files, installs) is kept",
+  "shot": "{path} (1280x800; mouse at {mouse}). Open it to see the screen",
+  "done": "done; take a shot to see what it did",
+  "opened": "opened; take a shot in a few seconds",
+  "building": "Building the desktop the first time (a few minutes)...",
+  "failed": "Not done: {cmd} failed: {error}",
+  "noDocker": "Docker is not running (start Docker Desktop, OrbStack or Colima)",
+  "dockerOk": "Docker answers",
+  "wizardTitle": "A desktop of its own",
+  "wizardAbout": "A Linux desktop with Firefox in Docker that it works by looking and clicking, without touching your screen.",
+  "wizardHow": "Needs Docker running on this Mac; you can watch it in your browser.",
+  "keptOpen": "The desktop stays open (it is kept open: modules.desk.keepOpen); nothing was stopped"
+}

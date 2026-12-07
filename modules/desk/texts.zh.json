@@ -1,0 +1,16 @@
+{
+  "usage": "desk up | down                          开 / 关桌面（别的命令会自己开）\ndesk shot [文件.png]                    截一张屏，打开它打出的路径看。图上的像素就是点的坐标（1280x800）\ndesk click X Y [left|middle|right] [次数]    desk double X Y    desk move X Y    desk drag X1 Y1 X2 Y2\ndesk scroll up|down|left|right [格数] [X Y]\ndesk type 文字                          打字（只适合英文和符号）；中文、表情、长文用 desk paste 文字\ndesk key 组合键...                      ctrl+l  Return  Tab  Escape  alt+F4  ctrl+shift+t\ndesk open 链接或程序 [参数]             链接用 Firefox 打开\ndesk windows                            开着的窗口\ndesk sh 命令                            在桌面里跑命令（能 sudo）；那边的 ~/share 就是这边模块的 share/\n实时看：{url}",
+  "up": "桌面开好了。实时看：{url}",
+  "down": "桌面关了；它的家目录（文件、装的东西）还留着",
+  "shot": "{path}（1280x800；鼠标在 {mouse}）。打开它看屏幕",
+  "done": "做了；截一张屏看看效果",
+  "opened": "打开了；过几秒截一张屏看",
+  "building": "第一次开，正在做桌面（要几分钟）……",
+  "failed": "没做成：{cmd} 出错：{error}",
+  "noDocker": "Docker 没在跑（打开 Docker Desktop、OrbStack 或 Colima）",
+  "dockerOk": "Docker 有回应",
+  "wizardTitle": "自己的电脑桌面",
+  "wizardAbout": "Docker 里一台带 Firefox 的 Linux 桌面，它看着屏幕点来点去，不碰你的屏幕。",
+  "wizardHow": "要这台 Mac 上开着 Docker；你可以在浏览器里看它在做什么。",
+  "keptOpen": "桌面设成了常开（modules.desk.keepOpen），没有关"
+}
